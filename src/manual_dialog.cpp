@@ -210,8 +210,15 @@ private:
             }
         } else {
             if (static_cast<size_t>(sel) >= m_tracks.size()) return;
+            MatchResult picked{true, m_tracks[static_cast<size_t>(sel)], 1.0, MatchMethod::Manual};
+            if (writeAlbumTag() && picked.track.albumId > 0) {
+                runWithProgress(m_wnd, "Deezer Rank: reading album", [&](abort_callback& abort) {
+                    Matcher m = makeMatcher(abort);
+                    picked.albumRank = m.albumRank(picked.track.albumId);
+                });
+            }
             Row& r = m_rows[m_indices.front()];
-            r.result = MatchResult{true, m_tracks[static_cast<size_t>(sel)], 1.0, MatchMethod::Manual};
+            r.result = picked;
             r.checked = true;
             r.error.clear();
         }

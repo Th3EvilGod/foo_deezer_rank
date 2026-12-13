@@ -20,7 +20,7 @@ Select tracks, right-click > **Deezer Rank**:
 | Get Deezer rank | Looks up every selected track and writes the tags. A results window lists each track with its rank, or N/A if it wasn't found. |
 | Match album manually... | Search Deezer (or paste an album link) and pick the right album for the selected tracks. |
 | Match track manually... | Same for one track. Shown when exactly one track is selected. |
-| Remove Deezer rank tags | Deletes the tags again. |
+| Remove Deezer rank tags | Deletes all three tags again. |
 
 In the results window you can also select a row and click **Match album...** or **Match track...** (or double-click a row), sort by any column, and open the matched track on Deezer.
 
@@ -29,6 +29,7 @@ In the results window you can also select a row and click **Match album...** or 
 | Tag | Example | Notes |
 | --- | --- | --- |
 | `DEEZER RANK` | `435097` | The rank. |
+| `ALBUM DEEZER RANK` | `193363` | Average rank of all tracks on the matched Deezer album (like `ALBUM DYNAMIC RANGE`). For a loose single this is the album or compilation it matched on. |
 | `DEEZER TRACK ID` | `3069067941` | The Deezer track it matched. Next time the rank is refreshed straight from this ID, so manual matches stick. |
 
 Tracks that aren't found are not touched.
@@ -58,7 +59,7 @@ To use the US catalog instead, deploy the small Cloudflare Worker in [`relay/`](
 
 ## Settings
 
-Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the ID tag, whether to write tags automatically, whether to reuse saved IDs, whether to use the MusicBrainz fallback, and the Deezer relay URL.
+Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the album rank and ID tags, whether to write tags automatically, whether to reuse saved IDs, whether to use the MusicBrainz fallback, and the Deezer relay URL.
 
 ## Build
 

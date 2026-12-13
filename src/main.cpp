@@ -25,11 +25,15 @@ static const GUID guid_adv_writeid = { 0xaceb598e, 0xa555, 0x45f2, { 0x8f, 0x7d,
 static const GUID guid_adv_autowrite = { 0xf89d9874, 0x68bd, 0x49f3, { 0xb1, 0x93, 0xc5, 0xc7, 0xc7, 0xbd, 0x06, 0x67 } };
 static const GUID guid_adv_mb = { 0x48859a4a, 0xe432, 0x48b1, { 0x93, 0xdf, 0x2e, 0xea, 0x91, 0xeb, 0x4a, 0x2d } };
 static const GUID guid_adv_relay = { 0x92c8ee71, 0x412e, 0x47e8, { 0x82, 0xd8, 0x01, 0xc3, 0xb3, 0x6e, 0xb3, 0x79 } };
+static const GUID guid_adv_albumfield = { 0x95e309f4, 0x9cc6, 0x4200, { 0x96, 0xa9, 0xdc, 0xc1, 0x76, 0xb7, 0x02, 0x4d } };
+static const GUID guid_adv_writealbum = { 0x2ceba8c8, 0x59b2, 0x4e59, { 0xa1, 0xc3, 0x62, 0x1c, 0xed, 0xf0, 0x86, 0x97 } };
 static const GUID guid_adv_saved = { 0x6346f32a, 0x33db, 0x41c5, { 0xa8, 0xbd, 0xf8, 0xdb, 0x2b, 0x5d, 0x18, 0x67 } };
 
 static advconfig_branch_factory g_advBranch("Deezer Rank", guid_adv_branch, advconfig_branch::guid_branch_tools, 0);
 static advconfig_string_factory g_advRank("Rank tag name", "foo_deezer_rank.rankField", guid_adv_rank, guid_adv_branch, 0, "DEEZER RANK");
 static advconfig_string_factory g_advId("Deezer track ID tag name", "foo_deezer_rank.idField", guid_adv_id, guid_adv_branch, 1, "DEEZER TRACK ID");
+static advconfig_string_factory g_advAlbumField("Album rank tag name", "foo_deezer_rank.albumField", guid_adv_albumfield, guid_adv_branch, 1.5, "ALBUM DEEZER RANK");
+static advconfig_checkbox_factory g_advWriteAlbum("Also write the album rank tag (average rank of the matched Deezer album)", "foo_deezer_rank.writeAlbum", guid_adv_writealbum, guid_adv_branch, 2.5, true);
 static advconfig_checkbox_factory g_advWriteId("Also write the Deezer track ID tag (makes refreshes exact)", "foo_deezer_rank.writeId", guid_adv_writeid, guid_adv_branch, 2, true);
 static advconfig_checkbox_factory g_advAutoWrite("Write tags automatically after a lookup", "foo_deezer_rank.autoWrite", guid_adv_autowrite, guid_adv_branch, 3, true);
 static advconfig_checkbox_factory g_advMb("Ask MusicBrainz for the ISRC when Deezer search finds nothing", "foo_deezer_rank.useMusicBrainz", guid_adv_mb, guid_adv_branch, 5, true);
@@ -46,6 +50,8 @@ static pfc::string8 fieldOr(advconfig_string_factory& f, const char* fallback) {
 
 pfc::string8 rankFieldName() { return fieldOr(g_advRank, "DEEZER RANK"); }
 pfc::string8 idFieldName() { return fieldOr(g_advId, "DEEZER TRACK ID"); }
+pfc::string8 albumFieldName() { return fieldOr(g_advAlbumField, "ALBUM DEEZER RANK"); }
+bool writeAlbumTag() { return g_advWriteAlbum.get(); }
 bool writeIdTag() { return g_advWriteId.get(); }
 bool autoWriteTags() { return g_advAutoWrite.get(); }
 bool useSavedIds() { return g_advSaved.get(); }
@@ -63,6 +69,7 @@ static void runLookup(metadb_handle_list_cref items) {
     RowList rows = buildRows(items);
     const bool savedIds = useSavedIds();
     const bool musicBrainz = useMusicBrainz();
+    const bool albumRanks = writeAlbumTag();
 
     // group index -> row indices
     auto groups = std::make_shared<std::vector<std::vector<size_t>>>();
@@ -74,7 +81,7 @@ static void runLookup(metadb_handle_list_cref items) {
 
     auto cb = threaded_process_callback_lambda::create();
     auto region = std::make_shared<std::string>();
-    cb->m_run = [rows, groups, savedIds, musicBrainz, region](threaded_process_status& status, abort_callback& abort) {
+    cb->m_run = [rows, groups, savedIds, musicBrainz, albumRanks, region](threaded_process_status& status, abort_callback& abort) {
         Matcher matcher = makeMatcher(abort);
         matcher.useSavedIds = savedIds;
         matcher.useMusicBrainz = musicBrainz;
@@ -101,7 +108,8 @@ static void runLookup(metadb_handle_list_cref items) {
             std::vector<LocalTrack> locals;
             for (size_t i : g) locals.push_back((*rows)[i].local);
             try {
-                const auto results = matcher.matchGroup(locals);
+                auto results = matcher.matchGroup(locals);
+                if (albumRanks) matcher.fillAlbumRanks(results);
                 for (size_t k = 0; k < g.size(); ++k) {
                     (*rows)[g[k]].result = results[k];
                     (*rows)[g[k]].checked = true;
@@ -214,7 +222,7 @@ public:
         case cmdGet: out = "Looks up the Deezer rank of the selected tracks and writes it to a tag."; return true;
         case cmdAlbum: out = "Pick the Deezer album for the selected tracks yourself."; return true;
         case cmdTrack: out = "Pick the Deezer track for the selected track yourself."; return true;
-        case cmdRemove: out = "Removes the Deezer rank and Deezer track ID tags."; return true;
+        case cmdRemove: out = "Removes the Deezer rank, album rank and Deezer track ID tags."; return true;
         }
         return false;
     }

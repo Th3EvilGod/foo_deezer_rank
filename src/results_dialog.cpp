@@ -11,7 +11,7 @@ namespace dzr {
 
 namespace {
 
-enum Col { colArtist, colTitle, colAlbum, colRank, colMatch, colMethod, colCount };
+enum Col { colArtist, colTitle, colAlbum, colRank, colAlbumRank, colMatch, colMethod, colCount };
 
 class ResultsDialog {
 public:
@@ -92,6 +92,7 @@ private:
         listAddColumn(m_list, colTitle, L"Title", dpiScale(m_wnd, 200));
         listAddColumn(m_list, colAlbum, L"Album", dpiScale(m_wnd, 180));
         listAddColumn(m_list, colRank, L"Deezer rank", dpiScale(m_wnd, 90), true);
+        listAddColumn(m_list, colAlbumRank, L"Album rank", dpiScale(m_wnd, 85), true);
         listAddColumn(m_list, colMatch, L"Matched on Deezer", dpiScale(m_wnd, 260));
         listAddColumn(m_list, colMethod, L"How", dpiScale(m_wnd, 80));
 
@@ -148,6 +149,7 @@ private:
             listSetText(m_list, idx, colTitle, wide(r.local.title));
             listSetText(m_list, idx, colAlbum, wide(r.local.album));
             listSetText(m_list, idx, colRank, rankText(r));
+            listSetText(m_list, idx, colAlbumRank, r.result.found && r.result.albumRank > 0 ? withThousands(r.result.albumRank) : std::wstring());
             listSetText(m_list, idx, colMatch, matchText(r));
             listSetText(m_list, idx, colMethod, wide(r.result.found ? methodName(r.result.method) : ""));
         }
@@ -234,7 +236,7 @@ private:
     }
 
     void onSort(int col) {
-        m_sortAsc = (col == m_sortCol) ? !m_sortAsc : (col != colRank);  // rank sorts high to low first
+        m_sortAsc = (col == m_sortCol) ? !m_sortAsc : (col != colRank && col != colAlbumRank);  // ranks sort high to low first
         m_sortCol = col;
         const auto& rows = *m_rows;
         auto key = [&](size_t i) -> std::string {
@@ -249,9 +251,12 @@ private:
             return {};
         };
         std::stable_sort(m_order.begin(), m_order.end(), [&](size_t a, size_t b) {
-            if (col == colRank) {
-                const std::int64_t ra = rows[a].result.found ? rows[a].result.track.rank : -1;
-                const std::int64_t rb = rows[b].result.found ? rows[b].result.track.rank : -1;
+            if (col == colRank || col == colAlbumRank) {
+                auto value = [&](const Row& r) -> std::int64_t {
+                    if (!r.result.found) return -1;
+                    return col == colRank ? r.result.track.rank : r.result.albumRank;
+                };
+                const std::int64_t ra = value(rows[a]), rb = value(rows[b]);
                 return m_sortAsc ? ra < rb : ra > rb;
             }
             const std::string ka = key(a), kb = key(b);

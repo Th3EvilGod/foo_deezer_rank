@@ -111,21 +111,29 @@ Matcher makeMatcher(abort_callback& abort) {
 
 // ---------------------------------------------------------------- tags
 
+struct TagValues {
+    std::string rank, id, albumRank;
+};
+
 void writeTags(const std::vector<Row>& rows, HWND parent) {
-    const pfc::string8 rankField = rankFieldName(), idField = idFieldName();
-    const bool writeId = writeIdTag();
+    const pfc::string8 rankField = rankFieldName(), idField = idFieldName(), albumField = albumFieldName();
+    const bool writeId = writeIdTag(), writeAlbum = writeAlbumTag();
 
     metadb_handle_list list;
-    auto values = std::make_shared<std::map<const metadb_handle*, std::pair<std::string, std::string>>>();
+    auto values = std::make_shared<std::map<const metadb_handle*, TagValues>>();
     for (const auto& r : rows) {
         if (!r.result.found || !r.handle.is_valid()) continue;
         list.add_item(r.handle);
-        (*values)[r.handle.get_ptr()] = {std::to_string(r.result.track.rank), std::to_string(r.result.track.id)};
+        TagValues v;
+        v.rank = std::to_string(r.result.track.rank);
+        v.id = std::to_string(r.result.track.id);
+        if (r.result.albumRank > 0) v.albumRank = std::to_string(r.result.albumRank);
+        (*values)[r.handle.get_ptr()] = v;
     }
     list.remove_duplicates();
     if (list.get_count() == 0) return;
 
-    auto filter = file_info_filter::create([values, rankField, idField, writeId](trackRef location, t_filestats, file_info& info) -> bool {
+    auto filter = file_info_filter::create([values, rankField, idField, albumField, writeId, writeAlbum](trackRef location, t_filestats, file_info& info) -> bool {
         auto it = values->find(location.get_ptr());
         if (it == values->end()) return false;
         bool changed = false;
@@ -136,8 +144,9 @@ void writeTags(const std::vector<Row>& rows, HWND parent) {
                 changed = true;
             }
         };
-        set(rankField, it->second.first);
-        if (writeId) set(idField, it->second.second);
+        set(rankField, it->second.rank);
+        if (writeId) set(idField, it->second.id);
+        if (writeAlbum && !it->second.albumRank.empty()) set(albumField, it->second.albumRank);
         return changed;
     });
     metadb_io_v2::get()->update_info_async(list, filter, parent, metadb_io_v2::op_flag_delay_ui, nullptr);
@@ -145,10 +154,10 @@ void writeTags(const std::vector<Row>& rows, HWND parent) {
 
 void removeTags(metadb_handle_list_cref items, HWND parent) {
     if (items.get_count() == 0) return;
-    const pfc::string8 rankField = rankFieldName(), idField = idFieldName();
-    auto filter = file_info_filter::create([rankField, idField](trackRef, t_filestats, file_info& info) -> bool {
+    const pfc::string8 rankField = rankFieldName(), idField = idFieldName(), albumField = albumFieldName();
+    auto filter = file_info_filter::create([rankField, idField, albumField](trackRef, t_filestats, file_info& info) -> bool {
         bool changed = false;
-        for (const char* f : {rankField.c_str(), idField.c_str()}) {
+        for (const char* f : {rankField.c_str(), idField.c_str(), albumField.c_str()}) {
             if (info.meta_find(f) != SIZE_MAX) {
                 info.meta_remove_field(f);
                 changed = true;

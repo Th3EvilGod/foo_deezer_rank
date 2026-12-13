@@ -235,16 +235,10 @@ std::optional<DeezerTrack> Matcher::getTrackByIsrc(const std::string& isrc) {
     return parseTrack(j);
 }
 
-std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::string* albumTitleOut) {
+std::vector<DeezerTrack> Matcher::fetchTrackList(std::int64_t albumId) {
+    auto cached = m_trackLists.find(albumId);
+    if (cached != m_trackLists.end()) return cached->second;
     std::vector<DeezerTrack> out;
-    json album = json::parse(request("/album/" + std::to_string(albumId)), nullptr, false);
-    if (album.is_discarded() || album.contains("error")) return out;
-    const std::string title = str(album, "title");
-    if (albumTitleOut) *albumTitleOut = title;
-    std::string artist;
-    if (album.contains("artist") && album["artist"].is_object()) artist = str(album["artist"], "name");
-
-    // The album object embeds up to 25 tracks; the tracks endpoint has all of them with ranks.
     std::string next = "/album/" + std::to_string(albumId) + "/tracks?limit=100";
     int pages = 0;
     while (!next.empty() && pages++ < 20) {
@@ -254,8 +248,6 @@ std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::stri
         for (const auto& t : j["data"]) {
             DeezerTrack dt = parseTrack(t);
             dt.albumId = albumId;
-            dt.albumTitle = title;
-            if (dt.artist.empty()) dt.artist = artist;
             out.push_back(dt);
         }
         const std::string nextUrl = str(j, "next");
@@ -265,7 +257,44 @@ std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::stri
     // Number tracks by order if Deezer did not return positions.
     for (size_t i = 0; i < out.size(); ++i)
         if (out[i].position == 0) out[i].position = static_cast<int>(i + 1);
+    m_trackLists[albumId] = out;
     return out;
+}
+
+std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::string* albumTitleOut) {
+    json album = json::parse(request("/album/" + std::to_string(albumId)), nullptr, false);
+    if (album.is_discarded() || album.contains("error")) return {};
+    const std::string title = str(album, "title");
+    if (albumTitleOut) *albumTitleOut = title;
+    std::string artist;
+    if (album.contains("artist") && album["artist"].is_object()) artist = str(album["artist"], "name");
+
+    // The album object embeds only some tracks; the tracks endpoint has all of them with ranks.
+    std::vector<DeezerTrack> out = fetchTrackList(albumId);
+    for (auto& dt : out) {
+        dt.albumTitle = title;
+        if (dt.artist.empty()) dt.artist = artist;
+    }
+    return out;
+}
+
+std::int64_t Matcher::albumRank(std::int64_t albumId) {
+    if (albumId <= 0) return 0;
+    auto cached = m_albumRanks.find(albumId);
+    if (cached != m_albumRanks.end()) return cached->second;
+    const auto tracks = fetchTrackList(albumId);
+    std::int64_t sum = 0;
+    for (const auto& t : tracks) sum += t.rank;
+    const std::int64_t avg = tracks.empty() ? 0 : (sum + static_cast<std::int64_t>(tracks.size()) / 2) / static_cast<std::int64_t>(tracks.size());
+    m_albumRanks[albumId] = avg;
+    return avg;
+}
+
+void Matcher::fillAlbumRanks(std::vector<MatchResult>& results) {
+    for (auto& r : results) {
+        m_abort();
+        if (r.found && r.track.albumId > 0) r.albumRank = albumRank(r.track.albumId);
+    }
 }
 
 std::string Matcher::mbRequest(const std::string& url) {
@@ -503,6 +532,9 @@ std::vector<MatchResult> Matcher::mapToAlbum(const std::vector<LocalTrack>& trac
         usedLocal[p.local] = usedRemote[p.remote] = true;
         res[p.local] = MatchResult{true, albumTracks[p.remote], p.score, MatchMethod::Manual};
     }
+    const std::int64_t avg = albumRank(albumId);
+    for (auto& r : res)
+        if (r.found) r.albumRank = avg;
     return res;
 }
 

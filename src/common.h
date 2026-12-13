@@ -20,6 +20,8 @@ using RowList = std::shared_ptr<std::vector<Row>>;
 // Settings (Preferences > Advanced > Tools > Deezer Rank)
 pfc::string8 rankFieldName();
 pfc::string8 idFieldName();
+pfc::string8 albumFieldName();
+bool writeAlbumTag();
 bool writeIdTag();
 bool autoWriteTags();
 bool useSavedIds();

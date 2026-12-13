@@ -56,12 +56,13 @@ int main(int argc, char** argv) {
     } else {
         res = m.matchGroup(tracks);
     }
+    m.fillAlbumRanks(res);
     for (size_t i = 0; i < tracks.size(); ++i) {
         const auto& r = res[i];
         printf("%-40.40s -> ", tracks[i].title.c_str());
         if (!r.found) { printf("N/A\n"); continue; }
-        printf("%7lld  %-32.32s | %-18.18s | %-30.30s %.2f %s\n", (long long)r.track.rank, r.track.title.c_str(), r.track.artist.c_str(),
-               r.track.albumTitle.c_str(), r.score, dzr::methodName(r.method));
+        printf("%7lld (album %7lld)  %-32.32s | %-18.18s | %-30.30s %.2f %s\n", (long long)r.track.rank, (long long)r.albumRank, r.track.title.c_str(),
+               r.track.artist.c_str(), r.track.albumTitle.c_str(), r.score, dzr::methodName(r.method));
     }
     std::string kind;
     auto id = dzr::Matcher::parseLink("https://www.deezer.com/en/album/664124241?utm=x", kind);

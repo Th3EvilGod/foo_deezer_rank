@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,7 @@ struct MatchResult {
     DeezerTrack track;
     double score = 0;
     MatchMethod method = MatchMethod::None;
+    std::int64_t albumRank = 0;  // average rank of all tracks on the matched Deezer album, 0 = unknown
 };
 
 // Fetches a URL and returns the response body. Throws std::exception on network errors.
@@ -88,6 +90,11 @@ public:
     std::optional<DeezerTrack> getTrackByIsrc(const std::string& isrc);
     std::vector<DeezerTrack> getAlbumTracks(std::int64_t albumId, std::string* albumTitleOut = nullptr);
 
+    // Average rank of all tracks on a Deezer album (cached per Matcher), 0 if unknown.
+    std::int64_t albumRank(std::int64_t albumId);
+    // Sets albumRank on every found result.
+    void fillAlbumRanks(std::vector<MatchResult>& results);
+
     // Reads a Deezer album/track id out of a pasted link like https://www.deezer.com/en/album/123.
     // kind is set to "album" or "track". Returns 0 when nothing was found.
     static std::int64_t parseLink(const std::string& text, std::string& kind);
@@ -98,7 +105,10 @@ private:
     std::optional<std::int64_t> findAlbum(const std::vector<LocalTrack>& tracks);
     std::optional<MatchResult> viaMusicBrainz(const LocalTrack& t);
     std::string mbRequest(const std::string& url);
+    std::vector<DeezerTrack> fetchTrackList(std::int64_t albumId);  // /album/{id}/tracks, cached
 
+    std::map<std::int64_t, std::vector<DeezerTrack>> m_trackLists;
+    std::map<std::int64_t, std::int64_t> m_albumRanks;
     HttpGet m_get;
     AbortCheck m_abort;
     SleepFn m_sleep;
