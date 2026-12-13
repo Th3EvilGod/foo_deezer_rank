@@ -1,6 +1,6 @@
 // Linux/desktop test harness for the portable matching core.
 // Usage: match_test tracks.json   (array of {title, artist, album_artist, album, isrc, tracknumber, length})
-// Mode "album <id>" maps the tracks onto a given Deezer album instead.
+// Mode "album <id>" maps the tracks onto a given Deezer album instead; "each" matches every track separately.
 
 #include "../src/core/matcher.h"
 #include "../src/core/text.h"
@@ -48,8 +48,14 @@ int main(int argc, char** argv) {
     }
     dzr::Matcher m(httpGet, [] {}, [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); });
     std::vector<dzr::MatchResult> res;
-    if (argc >= 4 && std::string(argv[2]) == "album") res = m.mapToAlbum(tracks, std::stoll(argv[3]));
-    else res = m.matchGroup(tracks);
+    if (argc >= 4 && std::string(argv[2]) == "album") {
+        res = m.mapToAlbum(tracks, std::stoll(argv[3]));
+    } else if (argc >= 3 && std::string(argv[2]) == "each") {
+        // every track on its own, like a library of loose files
+        for (const auto& t : tracks) res.push_back(m.matchGroup({t}).front());
+    } else {
+        res = m.matchGroup(tracks);
+    }
     for (size_t i = 0; i < tracks.size(); ++i) {
         const auto& r = res[i];
         printf("%-40.40s -> ", tracks[i].title.c_str());
