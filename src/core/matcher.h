@@ -43,7 +43,7 @@ struct DeezerAlbum {
     std::string releaseDate;
 };
 
-enum class MatchMethod { None, SavedId, Isrc, Search, Album, Manual };
+enum class MatchMethod { None, SavedId, Isrc, Search, Album, Manual, MusicBrainz };
 const char* methodName(MatchMethod m);
 
 struct MatchResult {
@@ -65,6 +65,9 @@ public:
     Matcher(HttpGet get, AbortCheck abort, SleepFn sleep);
 
     bool useSavedIds = true;
+    // When Deezer's search finds nothing (it hides tracks not licensed in your country),
+    // look the recording up on MusicBrainz and try its ISRCs on Deezer.
+    bool useMusicBrainz = true;
 
     // Matches all tracks of one album (or a single track). Results are in input order.
     std::vector<MatchResult> matchGroup(const std::vector<LocalTrack>& tracks);
@@ -87,6 +90,8 @@ private:
     std::string request(const std::string& pathAndQuery);  // returns body, handles quota errors
     std::optional<MatchResult> searchOne(const LocalTrack& t);
     std::optional<std::int64_t> findAlbum(const std::vector<LocalTrack>& tracks);
+    std::optional<MatchResult> viaMusicBrainz(const LocalTrack& t);
+    std::string mbRequest(const std::string& url);
 
     HttpGet m_get;
     AbortCheck m_abort;

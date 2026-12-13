@@ -15,7 +15,7 @@
 #include <thread>
 
 static std::string httpGet(const std::string& url) {
-    std::string cmd = "curl -s -m 20 '" + url + "'";
+    std::string cmd = "curl -s -m 20 -A 'foo_deezer_rank-tests/0.1 ( https://github.com/Th3EvilGod/foo_deezer_rank )' '" + url + "'";
     FILE* p = popen(cmd.c_str(), "r");
     if (!p) throw std::runtime_error("popen failed");
     std::string out;

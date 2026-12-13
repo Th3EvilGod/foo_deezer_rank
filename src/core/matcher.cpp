@@ -25,6 +25,7 @@ const char* methodName(MatchMethod m) {
     case MatchMethod::Search: return "Search";
     case MatchMethod::Album: return "Album";
     case MatchMethod::Manual: return "Manual";
+    case MatchMethod::MusicBrainz: return "MusicBrainz ISRC";
     default: return "";
     }
 }
@@ -38,6 +39,10 @@ std::mutex g_throttleMutex;
 std::deque<std::chrono::steady_clock::time_point> g_requests;
 const size_t kMaxRequests = 40;
 const auto kWindow = std::chrono::seconds(5);
+
+// MusicBrainz allows one request per second.
+std::mutex g_mbMutex;
+std::chrono::steady_clock::time_point g_mbLast{};
 
 std::string str(const json& j, const char* key) {
     auto it = j.find(key);
@@ -256,6 +261,75 @@ std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::stri
     return out;
 }
 
+std::string Matcher::mbRequest(const std::string& url) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        m_abort();
+        for (;;) {
+            std::chrono::milliseconds wait{0};
+            {
+                std::lock_guard<std::mutex> lock(g_mbMutex);
+                const auto now = std::chrono::steady_clock::now();
+                const auto next = g_mbLast + std::chrono::milliseconds(1100);
+                if (now >= next) {
+                    g_mbLast = now;
+                    break;
+                }
+                wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - now);
+            }
+            m_sleep(static_cast<int>(wait.count()) + 10);
+        }
+        std::string body = m_get(url);
+        json j = json::parse(body, nullptr, false);
+        if (j.is_discarded() || (j.is_object() && j.contains("error"))) {
+            m_sleep(1500 * (attempt + 1));  // 503 when over the rate limit
+            continue;
+        }
+        return body;
+    }
+    return {};
+}
+
+std::optional<MatchResult> Matcher::viaMusicBrainz(const LocalTrack& t) {
+    const std::string artist = noQuotes(primaryArtist(t.artist.empty() ? t.albumArtist : t.artist));
+    const std::string title = noQuotes(t.title);
+    if (artist.empty() || title.empty()) return std::nullopt;
+    const std::string q = "recording:\"" + title + "\" AND artist:\"" + artist + "\"";
+    const std::string body = mbRequest("https://musicbrainz.org/ws/2/recording?fmt=json&limit=15&query=" + urlEncode(q));
+    json j = json::parse(body, nullptr, false);
+    if (j.is_discarded() || !j.contains("recordings") || !j["recordings"].is_array()) return std::nullopt;
+
+    struct Cand { double lengthDiff; std::string isrc; };
+    std::vector<Cand> cands;
+    for (const auto& r : j["recordings"]) {
+        if (!r.contains("isrcs") || !r["isrcs"].is_array() || r["isrcs"].empty()) continue;
+        const std::string rt = str(r, "title");
+        if (titleSim(t.title, rt) < 0.85 || versionPenalty(t.title, rt) > 0) continue;
+        std::string ra;
+        if (r.contains("artist-credit") && r["artist-credit"].is_array() && !r["artist-credit"].empty()) ra = str(r["artist-credit"][0], "name");
+        if (artistSim({t.artist, t.albumArtist}, ra) < 0.6) continue;
+        double diff = 5.0;  // unknown length: middle of the pack
+        const auto ms = num(r, "length");
+        if (ms > 0 && t.lengthSeconds > 0) {
+            diff = std::abs(t.lengthSeconds - ms / 1000.0);
+            if (diff > 15) continue;
+        }
+        for (const auto& i : r["isrcs"])
+            if (i.is_string()) cands.push_back({diff, i.get<std::string>()});
+    }
+    std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.lengthDiff < b.lengthDiff; });
+
+    std::set<std::string> tried;
+    for (const auto& c : cands) {
+        if (tried.size() >= 4) break;
+        if (!tried.insert(c.isrc).second) continue;
+        if (auto dt = getTrackByIsrc(c.isrc)) {
+            if (titleSim(t.title, dt->title) >= 0.85 || (!dt->titleShort.empty() && titleSim(t.title, dt->titleShort) >= 0.85))
+                return MatchResult{true, *dt, 0.9, MatchMethod::MusicBrainz};
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<MatchResult> Matcher::searchOne(const LocalTrack& t) {
     const std::string fullArtist = noQuotes(t.artist.empty() ? t.albumArtist : t.artist);
     const std::string mainArtist = noQuotes(primaryArtist(fullArtist));
@@ -381,6 +455,14 @@ std::vector<MatchResult> Matcher::matchGroup(const std::vector<LocalTrack>& trac
                 }
                 if (best) res[i] = *best;
             }
+        }
+    }
+    // Last resort for tracks Deezer's search hides: MusicBrainz -> ISRC -> Deezer.
+    if (useMusicBrainz) {
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            if (res[i].found) continue;
+            m_abort();
+            if (auto r = viaMusicBrainz(tracks[i])) res[i] = *r;
         }
     }
     return res;
