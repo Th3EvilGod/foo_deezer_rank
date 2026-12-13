@@ -13,6 +13,13 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(EXT ${CMAKE_CURRENT_SOURCE_DIR}/external)
 set(FB2K ${EXT}/foobar2000)
 
+# 32-bit foobar2000 loads the DLL from the package root, 64-bit from x64/.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(FB2K_SHARED_LIB ${FB2K}/shared/shared-Win32.lib)
+else()
+    set(FB2K_SHARED_LIB ${FB2K}/shared/shared-x64.lib)
+endif()
+
 add_compile_definitions(UNICODE _UNICODE $<$<CONFIG:Release>:NDEBUG>)
 add_compile_options(/utf-8 /MP /permissive- /Zc:__cplusplus)
 
@@ -43,7 +50,7 @@ target_include_directories(foo_deezer_rank PRIVATE src third_party ${FB2K} ${EXT
 target_link_libraries(foo_deezer_rank PRIVATE
     fb2k_sdk
     pfc
-    ${FB2K}/shared/shared-x64.lib
+    ${FB2K_SHARED_LIB}
     comctl32
     uxtheme
     shlwapi

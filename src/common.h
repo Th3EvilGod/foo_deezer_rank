@@ -24,6 +24,7 @@ bool writeIdTag();
 bool autoWriteTags();
 bool useSavedIds();
 bool useMusicBrainz();
+std::string relayUrl();
 
 // Builds rows from a selection, reading tags and grouping by album + folder.
 RowList buildRows(metadb_handle_list_cref items);
@@ -46,7 +47,7 @@ std::wstring wide(const char* s);
 std::string utf8(const std::wstring& s);
 
 // Results window (modeless, single instance). Replaces the content if already open.
-void showResults(RowList rows);
+void showResults(RowList rows, const std::string& region = std::string());
 
 // Manual match dialogs. Return true when something was matched; rows are updated in place.
 bool manualMatchAlbum(HWND parent, std::vector<Row>& rows, const std::vector<size_t>& indices);

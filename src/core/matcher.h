@@ -68,6 +68,12 @@ public:
     // When Deezer's search finds nothing (it hides tracks not licensed in your country),
     // look the recording up on MusicBrainz and try its ISRCs on Deezer.
     bool useMusicBrainz = true;
+    // Where Deezer API requests go. Point this at a relay (for example a Cloudflare Worker
+    // placed in the US) to get another country's catalog instead of your own.
+    std::string apiBase = "https://api.deezer.com";
+
+    // Country Deezer thinks the requests come from (two-letter code), or "" if unknown.
+    std::string region();
 
     // Matches all tracks of one album (or a single track). Results are in input order.
     std::vector<MatchResult> matchGroup(const std::vector<LocalTrack>& tracks);

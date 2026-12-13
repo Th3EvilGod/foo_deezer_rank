@@ -11,7 +11,7 @@ CAPTION "Deezer Rank"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     CONTROL         "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 7, 586, 280
-    LTEXT           "", IDC_SUMMARY, 7, 299, 200, 10
+    LTEXT           "", IDC_SUMMARY, 7, 299, 204, 10, SS_ENDELLIPSIS
     PUSHBUTTON      "Match album...", IDC_MATCH_ALBUM, 213, 296, 70, 16
     PUSHBUTTON      "Match track...", IDC_MATCH_TRACK, 287, 296, 70, 16
     PUSHBUTTON      "Open on Deezer", IDC_OPEN, 361, 296, 70, 16

@@ -32,7 +32,6 @@ const char* methodName(MatchMethod m) {
 
 namespace {
 
-const char* kApi = "https://api.deezer.com";
 
 // Deezer allows 50 requests per 5 seconds; stay under that across all threads.
 std::mutex g_throttleMutex;
@@ -155,7 +154,9 @@ Matcher::Matcher(HttpGet get, AbortCheck abort, SleepFn sleep)
     : m_get(std::move(get)), m_abort(std::move(abort)), m_sleep(std::move(sleep)) {}
 
 std::string Matcher::request(const std::string& pathAndQuery) {
-    const std::string url = std::string(kApi) + pathAndQuery;
+    std::string base = apiBase.empty() ? std::string("https://api.deezer.com") : apiBase;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    const std::string url = base + pathAndQuery;
     for (int attempt = 0; attempt < 5; ++attempt) {
         m_abort();
         for (;;) {
@@ -188,6 +189,12 @@ std::string Matcher::request(const std::string& pathAndQuery) {
         return body;
     }
     throw std::runtime_error("Deezer kept refusing requests (rate limit or service busy). Try again in a minute.");
+}
+
+std::string Matcher::region() {
+    json j = json::parse(request("/infos"), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return {};
+    return str(j, "country_iso");
 }
 
 std::vector<DeezerAlbum> Matcher::searchAlbums(const std::string& query, int limit) {

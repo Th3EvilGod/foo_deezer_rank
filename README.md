@@ -9,7 +9,7 @@ The Deezer rank runs from 0 to 1,000,000. Higher means more popular. Deezer reca
 1. Download `foo_deezer_rank.fb2k-component` from the latest [build](../../actions) or release.
 2. foobar2000 > File > Preferences > Components > Install... > pick the file > Apply (foobar2000 restarts).
 
-Requires foobar2000 v2.0 or newer, 64-bit.
+Works in 32-bit and 64-bit foobar2000 (v1.5 or newer; dark mode needs v2).
 
 ## Use
 
@@ -54,9 +54,11 @@ Live, remix, instrumental, acoustic and similar versions are scored down unless 
 
 **Region note:** Deezer's API answers based on the country you connect from. Tracks that aren't licensed there are hidden from search, and an ISRC lookup returns the version that is licensed there (often a compilation with a lower rank). Step 5 recovers most hidden tracks, but their rank can be lower than the "main" release's rank elsewhere.
 
+To use the US catalog instead, deploy the small Cloudflare Worker in [`relay/`](relay/) and paste its URL into Preferences > Advanced > Tools > Deezer Rank > Deezer relay URL. The results window title shows which Deezer region answered.
+
 ## Settings
 
-Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the ID tag, whether to write tags automatically, whether to reuse saved IDs, and whether to use the MusicBrainz fallback.
+Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the ID tag, whether to write tags automatically, whether to reuse saved IDs, whether to use the MusicBrainz fallback, and the Deezer relay URL.
 
 ## Build
 
@@ -64,7 +66,7 @@ GitHub Actions builds it on every push (`.github/workflows/build.yml`). Locally:
 
 ```
 git clone --recursive https://github.com/Th3EvilGod/foo_deezer_rank
-cmake -S . -B build -A x64
+cmake -S . -B build -A x64      # or -A Win32 for 32-bit
 cmake --build build --config Release
 ```
 

@@ -1,0 +1,8 @@
+name = "deezer-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Run next to AWS us-east-1 (Virginia) so Deezer sees US requests.
+[placement]
+region = "aws:us-east-1"

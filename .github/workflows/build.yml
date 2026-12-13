@@ -17,39 +17,48 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Configure
-        run: cmake -S . -B build -A x64
-
-      - name: Build
+      - name: Build 32-bit and 64-bit
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath build.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            # Surface compiler errors as one annotation so they are readable without logs.
-            $errs = Select-String -Path build.log -Pattern ': (fatal )?error ' | Select-Object -First 60 | ForEach-Object { $_.Line.Trim() }
-            $msg = ($errs -join "`n") -replace '%','%25' -replace "`r",'' -replace "`n",'%0A'
-            Write-Output "::error title=Build failed::$msg"
+          foreach ($arch in @('Win32', 'x64')) {
+            cmake -S . -B "build-$arch" -A $arch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build "build-$arch" --config Release --parallel 2>&1 | Tee-Object -FilePath "build-$arch.log"
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              # Surface compiler errors as one annotation so they are readable without logs.
+              $errs = Select-String -Path "build-$arch.log" -Pattern ': (fatal )?error ' | Select-Object -First 60 | ForEach-Object { $_.Line.Trim() }
+              $msg = ("[$arch]`n" + ($errs -join "`n")) -replace '%','%25' -replace "`r",'' -replace "`n",'%0A'
+              Write-Output "::error title=Build failed ($arch)::$msg"
+              exit $code
+            }
           }
-          exit $code
 
       - name: Check DLL exports and dependencies
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
-          $exports = & $dumpbin.FullName /exports build/Release/foo_deezer_rank.dll | Out-String
-          $deps = & $dumpbin.FullName /dependents build/Release/foo_deezer_rank.dll | Out-String
-          Write-Output $deps
-          if ($exports -notmatch 'foobar2000_get_interface') { Write-Output "::error::foobar2000_get_interface export missing"; exit 1 }
-          if ($deps -match 'MSVCP|VCRUNTIME') { Write-Output "::error::DLL depends on the MSVC runtime (should be static)"; exit 1 }
-          Write-Output "::notice title=DLL check::exports OK; dependents: $((($deps -split "`n") | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim() }) -join ', ')"
+          $notes = @()
+          foreach ($arch in @('Win32', 'x64')) {
+            $dll = "build-$arch/Release/foo_deezer_rank.dll"
+            $headers = & $dumpbin.FullName /headers $dll | Out-String
+            $exports = & $dumpbin.FullName /exports $dll | Out-String
+            $deps = & $dumpbin.FullName /dependents $dll | Out-String
+            $machine = if ($headers -match 'machine \((x86|x64)\)') { $Matches[1] } else { '?' }
+            if ($exports -notmatch 'foobar2000_get_interface') { Write-Output "::error::[$arch] foobar2000_get_interface export missing"; exit 1 }
+            if ($deps -match 'MSVCP|VCRUNTIME') { Write-Output "::error::[$arch] DLL depends on the MSVC runtime (should be static)"; exit 1 }
+            $list = (($deps -split "`n") | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }) -join ', '
+            $notes += "$arch=machine $machine; deps: $list"
+          }
+          Write-Output "::notice title=DLL check::$($notes -join ' | ')"
 
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force pkg/x64 | Out-Null
-          Copy-Item build/Release/foo_deezer_rank.dll pkg/x64/
+          Copy-Item build-Win32/Release/foo_deezer_rank.dll pkg/
+          Copy-Item build-x64/Release/foo_deezer_rank.dll pkg/x64/
           Compress-Archive -Path pkg/* -DestinationPath foo_deezer_rank.zip -Force
           Move-Item foo_deezer_rank.zip foo_deezer_rank.fb2k-component -Force
           Get-Item foo_deezer_rank.fb2k-component | Format-List Name, Length

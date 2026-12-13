@@ -17,7 +17,7 @@ class ResultsDialog {
 public:
     static ResultsDialog* g_instance;
 
-    explicit ResultsDialog(RowList rows) : m_rows(std::move(rows)) {}
+    ResultsDialog(RowList rows, std::string region) : m_rows(std::move(rows)), m_region(std::move(region)) {}
 
     bool create() {
         CreateDialogParamW(core_api::get_my_instance(), MAKEINTRESOURCEW(IDD_RESULTS), core_api::get_main_window(), &ResultsDialog::proc, reinterpret_cast<LPARAM>(this));
@@ -26,8 +26,9 @@ public:
         return true;
     }
 
-    void replace(RowList rows) {
+    void replace(RowList rows, std::string region) {
         m_rows = std::move(rows);
+        if (!region.empty()) m_region = std::move(region);
         m_sortCol = -1;
         resetOrder();
         populate();
@@ -166,6 +167,8 @@ private:
         std::wstring s = std::to_wstring(m_rows->size()) + L" tracks: " + std::to_wstring(found) + L" matched, " + std::to_wstring(missing) + L" N/A";
         if (errors) s += L", " + std::to_wstring(errors) + L" errors";
         SetDlgItemTextW(m_wnd, IDC_SUMMARY, s.c_str());
+        const std::wstring title = m_region.empty() ? std::wstring(L"Deezer Rank") : L"Deezer Rank  (Deezer region: " + wide(m_region) + L")";
+        SetWindowTextW(m_wnd, title.c_str());
     }
 
     // Index into m_rows of the focused/selected list item, or SIZE_MAX.
@@ -260,6 +263,7 @@ private:
     HWND m_wnd = nullptr;
     HWND m_list = nullptr;
     RowList m_rows;
+    std::string m_region;
     std::vector<size_t> m_order;
     int m_sortCol = -1;
     bool m_sortAsc = true;
@@ -271,12 +275,12 @@ ResultsDialog* ResultsDialog::g_instance = nullptr;
 
 } // namespace
 
-void showResults(RowList rows) {
+void showResults(RowList rows, const std::string& region) {
     if (ResultsDialog::g_instance) {
-        ResultsDialog::g_instance->replace(std::move(rows));
+        ResultsDialog::g_instance->replace(std::move(rows), region);
         return;
     }
-    auto* dlg = new ResultsDialog(std::move(rows));
+    auto* dlg = new ResultsDialog(std::move(rows), region);
     ResultsDialog::g_instance = dlg;
     if (!dlg->create()) {
         ResultsDialog::g_instance = nullptr;

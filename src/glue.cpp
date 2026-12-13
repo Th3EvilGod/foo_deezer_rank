@@ -100,10 +100,13 @@ std::string httpGet(const std::string& url, abort_callback& abort) {
 }
 
 Matcher makeMatcher(abort_callback& abort) {
-    return Matcher(
+    Matcher m(
         [&abort](const std::string& url) { return httpGet(url, abort); },
         [&abort]() { abort.check(); },
         [&abort](int ms) { abort.sleep(ms / 1000.0); });
+    const std::string relay = relayUrl();
+    if (!relay.empty()) m.apiBase = relay;
+    return m;
 }
 
 // ---------------------------------------------------------------- tags

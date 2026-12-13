@@ -24,6 +24,7 @@ static const GUID guid_adv_id = { 0xd10cf0d3, 0xeccc, 0x4471, { 0x94, 0xab, 0xb5
 static const GUID guid_adv_writeid = { 0xaceb598e, 0xa555, 0x45f2, { 0x8f, 0x7d, 0x13, 0x10, 0xee, 0xdf, 0x50, 0xb9 } };
 static const GUID guid_adv_autowrite = { 0xf89d9874, 0x68bd, 0x49f3, { 0xb1, 0x93, 0xc5, 0xc7, 0xc7, 0xbd, 0x06, 0x67 } };
 static const GUID guid_adv_mb = { 0x48859a4a, 0xe432, 0x48b1, { 0x93, 0xdf, 0x2e, 0xea, 0x91, 0xeb, 0x4a, 0x2d } };
+static const GUID guid_adv_relay = { 0x92c8ee71, 0x412e, 0x47e8, { 0x82, 0xd8, 0x01, 0xc3, 0xb3, 0x6e, 0xb3, 0x79 } };
 static const GUID guid_adv_saved = { 0x6346f32a, 0x33db, 0x41c5, { 0xa8, 0xbd, 0xf8, 0xdb, 0x2b, 0x5d, 0x18, 0x67 } };
 
 static advconfig_branch_factory g_advBranch("Deezer Rank", guid_adv_branch, advconfig_branch::guid_branch_tools, 0);
@@ -32,6 +33,7 @@ static advconfig_string_factory g_advId("Deezer track ID tag name", "foo_deezer_
 static advconfig_checkbox_factory g_advWriteId("Also write the Deezer track ID tag (makes refreshes exact)", "foo_deezer_rank.writeId", guid_adv_writeid, guid_adv_branch, 2, true);
 static advconfig_checkbox_factory g_advAutoWrite("Write tags automatically after a lookup", "foo_deezer_rank.autoWrite", guid_adv_autowrite, guid_adv_branch, 3, true);
 static advconfig_checkbox_factory g_advMb("Ask MusicBrainz for the ISRC when Deezer search finds nothing", "foo_deezer_rank.useMusicBrainz", guid_adv_mb, guid_adv_branch, 5, true);
+static advconfig_string_factory g_advRelay("Deezer relay URL (empty = connect directly; see the README for the US relay)", "foo_deezer_rank.relayUrl", guid_adv_relay, guid_adv_branch, 6, "");
 static advconfig_checkbox_factory g_advSaved("Use the saved Deezer track ID instead of searching again", "foo_deezer_rank.useSavedId", guid_adv_saved, guid_adv_branch, 4, true);
 
 static pfc::string8 fieldOr(advconfig_string_factory& f, const char* fallback) {
@@ -48,6 +50,11 @@ bool writeIdTag() { return g_advWriteId.get(); }
 bool autoWriteTags() { return g_advAutoWrite.get(); }
 bool useSavedIds() { return g_advSaved.get(); }
 bool useMusicBrainz() { return g_advMb.get(); }
+std::string relayUrl() {
+    pfc::string8 raw;
+    g_advRelay.get(raw);
+    return pfc::string_trim_spacing(raw).c_str();
+}
 
 // ---------------------------------------------------------------- lookup
 
@@ -66,10 +73,19 @@ static void runLookup(metadb_handle_list_cref items) {
     }
 
     auto cb = threaded_process_callback_lambda::create();
-    cb->m_run = [rows, groups, savedIds, musicBrainz](threaded_process_status& status, abort_callback& abort) {
+    auto region = std::make_shared<std::string>();
+    cb->m_run = [rows, groups, savedIds, musicBrainz, region](threaded_process_status& status, abort_callback& abort) {
         Matcher matcher = makeMatcher(abort);
         matcher.useSavedIds = savedIds;
         matcher.useMusicBrainz = musicBrainz;
+        status.set_item("Connecting to Deezer...");
+        try {
+            *region = matcher.region();
+        } catch (exception_aborted const&) {
+            throw;
+        } catch (std::exception const& e) {
+            FB2K_console_formatter() << "Deezer Rank: could not reach Deezer: " << e.what();
+        }
         size_t done = 0;
         const size_t total = rows->size();
         for (const auto& g : *groups) {
@@ -103,7 +119,7 @@ static void runLookup(metadb_handle_list_cref items) {
             status.set_progress(done, total);
         }
     };
-    cb->m_on_done = [rows](threaded_process_callback::ctx_t, bool aborted) {
+    cb->m_on_done = [rows, region](threaded_process_callback::ctx_t, bool aborted) {
         size_t found = 0, missing = 0, errors = 0;
         for (const auto& r : *rows) {
             if (!r.checked) continue;
@@ -113,9 +129,10 @@ static void runLookup(metadb_handle_list_cref items) {
         }
         FB2K_console_formatter() << "Deezer Rank: " << found << " matched, " << missing << " not found"
                                  << (errors ? (PFC_string_formatter() << ", " << errors << " errors").c_str() : "")
-                                 << (aborted ? " (cancelled)" : "");
+                                 << (aborted ? " (cancelled)" : "")
+                                 << ". Deezer region: " << (region->empty() ? "unknown" : region->c_str());
         if (autoWriteTags()) writeTags(*rows, core_api::get_main_window());
-        showResults(rows);
+        showResults(rows, *region);
     };
 
     threaded_process::g_run_modeless(cb,
