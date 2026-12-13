@@ -1,0 +1,66 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  component:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            # Surface compiler errors as one annotation so they are readable without logs.
+            $errs = Select-String -Path build.log -Pattern ': (fatal )?error ' | Select-Object -First 60 | ForEach-Object { $_.Line.Trim() }
+            $msg = ($errs -join "`n") -replace '%','%25' -replace "`r",'' -replace "`n",'%0A'
+            Write-Output "::error title=Build failed::$msg"
+          }
+          exit $code
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/x64 | Out-Null
+          Copy-Item build/Release/foo_deezer_rank.dll pkg/x64/
+          Compress-Archive -Path pkg/* -DestinationPath foo_deezer_rank.zip -Force
+          Move-Item foo_deezer_rank.zip foo_deezer_rank.fb2k-component -Force
+          Get-Item foo_deezer_rank.fb2k-component | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foo_deezer_rank
+          path: foo_deezer_rank.fb2k-component
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: foo_deezer_rank.fb2k-component
+
+  matcher-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build matcher test
+        run: g++ -std=c++20 -O2 -Wall -Ithird_party tests/match_test.cpp src/core/matcher.cpp src/core/text.cpp -o match_test
+      - name: Dark Souls OST
+        run: ./match_test tests/fixtures/dark_souls.json
+      - name: Queen remasters
+        run: ./match_test tests/fixtures/queen.json

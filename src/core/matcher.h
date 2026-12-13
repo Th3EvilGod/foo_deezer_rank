@@ -1,0 +1,96 @@
+#pragma once
+// Deezer lookup and matching logic. Portable C++: networking is injected as a callback.
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace dzr {
+
+struct LocalTrack {
+    std::string title;
+    std::string artist;
+    std::string albumArtist;
+    std::string album;
+    std::string isrc;
+    int trackNumber = 0;       // 0 = unknown
+    double lengthSeconds = 0;  // 0 = unknown
+    std::int64_t savedId = 0;  // DEEZER TRACK ID tag from an earlier run or manual match
+};
+
+struct DeezerTrack {
+    std::int64_t id = 0;
+    std::string title;
+    std::string titleShort;
+    std::string artist;
+    std::int64_t albumId = 0;
+    std::string albumTitle;
+    std::int64_t rank = 0;
+    int duration = 0;
+    int position = 0;
+    std::string isrc;
+    std::string link() const { return "https://www.deezer.com/track/" + std::to_string(id); }
+};
+
+struct DeezerAlbum {
+    std::int64_t id = 0;
+    std::string title;
+    std::string artist;
+    int trackCount = 0;
+    std::string recordType;
+    std::string releaseDate;
+};
+
+enum class MatchMethod { None, SavedId, Isrc, Search, Album, Manual };
+const char* methodName(MatchMethod m);
+
+struct MatchResult {
+    bool found = false;
+    DeezerTrack track;
+    double score = 0;
+    MatchMethod method = MatchMethod::None;
+};
+
+// Fetches a URL and returns the response body. Throws std::exception on network errors.
+using HttpGet = std::function<std::string(const std::string& url)>;
+// Throws to abort (for example when the user presses Cancel).
+using AbortCheck = std::function<void()>;
+// Sleeps for the given milliseconds while still honoring aborts.
+using SleepFn = std::function<void(int ms)>;
+
+class Matcher {
+public:
+    Matcher(HttpGet get, AbortCheck abort, SleepFn sleep);
+
+    bool useSavedIds = true;
+
+    // Matches all tracks of one album (or a single track). Results are in input order.
+    std::vector<MatchResult> matchGroup(const std::vector<LocalTrack>& tracks);
+
+    // Manual album match: maps local tracks onto the given Deezer album's tracklist.
+    std::vector<MatchResult> mapToAlbum(const std::vector<LocalTrack>& tracks, std::int64_t albumId);
+
+    std::vector<DeezerAlbum> searchAlbums(const std::string& query, int limit = 25);
+    std::vector<DeezerTrack> searchTracks(const std::string& query, int limit = 25);
+    std::optional<DeezerTrack> getTrack(std::int64_t id);
+    std::optional<DeezerAlbum> getAlbum(std::int64_t id);
+    std::optional<DeezerTrack> getTrackByIsrc(const std::string& isrc);
+    std::vector<DeezerTrack> getAlbumTracks(std::int64_t albumId, std::string* albumTitleOut = nullptr);
+
+    // Reads a Deezer album/track id out of a pasted link like https://www.deezer.com/en/album/123.
+    // kind is set to "album" or "track". Returns 0 when nothing was found.
+    static std::int64_t parseLink(const std::string& text, std::string& kind);
+
+private:
+    std::string request(const std::string& pathAndQuery);  // returns body, handles quota errors
+    std::optional<MatchResult> searchOne(const LocalTrack& t);
+    std::optional<std::int64_t> findAlbum(const std::vector<LocalTrack>& tracks);
+
+    HttpGet m_get;
+    AbortCheck m_abort;
+    SleepFn m_sleep;
+};
+
+} // namespace dzr

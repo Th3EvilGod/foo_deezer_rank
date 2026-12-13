@@ -1,0 +1,200 @@
+#include "stdafx.h"
+#include "common.h"
+#include "version.h"
+
+DECLARE_COMPONENT_VERSION(
+    "Deezer Rank",
+    DZR_VERSION,
+    "Looks up how popular tracks are on Deezer and writes the Deezer rank (0 to 1,000,000, higher is more popular) into a tag.\n\n"
+    "Right-click tracks > Deezer Rank > Get Deezer rank.\n"
+    "Matches by saved Deezer track ID, then ISRC, then artist/title/album search.\n\n"
+    "Data from the public Deezer API (api.deezer.com). Not affiliated with Deezer.\n"
+    "Uses nlohmann/json (MIT).");
+
+VALIDATE_COMPONENT_FILENAME("foo_deezer_rank.dll");
+
+namespace dzr {
+
+// ---------------------------------------------------------------- settings
+
+static const GUID guid_adv_branch = { 0x7a45622c, 0x148f, 0x4567, { 0xa9, 0xcd, 0x7a, 0xe2, 0x5c, 0xd6, 0xf2, 0xe9 } };
+static const GUID guid_adv_rank = { 0x78e1c477, 0x8e0f, 0x483d, { 0x81, 0x5d, 0x32, 0x65, 0xc8, 0x0d, 0x39, 0x2d } };
+static const GUID guid_adv_id = { 0xd10cf0d3, 0xeccc, 0x4471, { 0x94, 0xab, 0xb5, 0x73, 0x92, 0x1b, 0xb5, 0x0f } };
+static const GUID guid_adv_writeid = { 0xaceb598e, 0xa555, 0x45f2, { 0x8f, 0x7d, 0x13, 0x10, 0xee, 0xdf, 0x50, 0xb9 } };
+static const GUID guid_adv_autowrite = { 0xf89d9874, 0x68bd, 0x49f3, { 0xb1, 0x93, 0xc5, 0xc7, 0xc7, 0xbd, 0x06, 0x67 } };
+static const GUID guid_adv_saved = { 0x6346f32a, 0x33db, 0x41c5, { 0xa8, 0xbd, 0xf8, 0xdb, 0x2b, 0x5d, 0x18, 0x67 } };
+
+static advconfig_branch_factory g_advBranch("Deezer Rank", guid_adv_branch, advconfig_branch::guid_branch_tools, 0);
+static advconfig_string_factory g_advRank("Rank tag name", "foo_deezer_rank.rankField", guid_adv_rank, guid_adv_branch, 0, "DEEZER RANK");
+static advconfig_string_factory g_advId("Deezer track ID tag name", "foo_deezer_rank.idField", guid_adv_id, guid_adv_branch, 1, "DEEZER TRACK ID");
+static advconfig_checkbox_factory g_advWriteId("Also write the Deezer track ID tag (makes refreshes exact)", "foo_deezer_rank.writeId", guid_adv_writeid, guid_adv_branch, 2, true);
+static advconfig_checkbox_factory g_advAutoWrite("Write tags automatically after a lookup", "foo_deezer_rank.autoWrite", guid_adv_autowrite, guid_adv_branch, 3, true);
+static advconfig_checkbox_factory g_advSaved("Use the saved Deezer track ID instead of searching again", "foo_deezer_rank.useSavedId", guid_adv_saved, guid_adv_branch, 4, true);
+
+static pfc::string8 fieldOr(advconfig_string_factory& f, const char* fallback) {
+    pfc::string8 v = pfc::string_trim_spacing(f.get());
+    if (v.is_empty()) v = fallback;
+    return v;
+}
+
+pfc::string8 rankFieldName() { return fieldOr(g_advRank, "DEEZER RANK"); }
+pfc::string8 idFieldName() { return fieldOr(g_advId, "DEEZER TRACK ID"); }
+bool writeIdTag() { return g_advWriteId.get(); }
+bool autoWriteTags() { return g_advAutoWrite.get(); }
+bool useSavedIds() { return g_advSaved.get(); }
+
+// ---------------------------------------------------------------- lookup
+
+static void runLookup(metadb_handle_list_cref items) {
+    if (items.get_count() == 0) return;
+    RowList rows = buildRows(items);
+    const bool savedIds = useSavedIds();
+
+    // group index -> row indices
+    auto groups = std::make_shared<std::vector<std::vector<size_t>>>();
+    for (size_t i = 0; i < rows->size(); ++i) {
+        const size_t g = (*rows)[i].group;
+        if (g >= groups->size()) groups->resize(g + 1);
+        (*groups)[g].push_back(i);
+    }
+
+    auto cb = threaded_process_callback_lambda::create();
+    cb->m_run = [rows, groups, savedIds](threaded_process_status& status, abort_callback& abort) {
+        Matcher matcher = makeMatcher(abort);
+        matcher.useSavedIds = savedIds;
+        size_t done = 0;
+        const size_t total = rows->size();
+        for (const auto& g : *groups) {
+            abort.check();
+            if (g.empty()) continue;
+            const Row& first = (*rows)[g.front()];
+            pfc::string8 item;
+            if (!first.local.album.empty()) item << first.local.album.c_str();
+            else item << first.local.artist.c_str() << " - " << first.local.title.c_str();
+            status.set_item(item);
+            status.set_progress(done, total);
+
+            std::vector<LocalTrack> locals;
+            for (size_t i : g) locals.push_back((*rows)[i].local);
+            try {
+                const auto results = matcher.matchGroup(locals);
+                for (size_t k = 0; k < g.size(); ++k) {
+                    (*rows)[g[k]].result = results[k];
+                    (*rows)[g[k]].checked = true;
+                }
+            } catch (exception_aborted const&) {
+                throw;
+            } catch (std::exception const& e) {
+                for (size_t i : g) {
+                    (*rows)[i].checked = true;
+                    (*rows)[i].error = e.what();
+                }
+                FB2K_console_formatter() << "Deezer Rank: lookup failed for \"" << item << "\": " << e.what();
+            }
+            done += g.size();
+            status.set_progress(done, total);
+        }
+    };
+    cb->m_on_done = [rows](threaded_process_callback::ctx_t, bool aborted) {
+        size_t found = 0, missing = 0, errors = 0;
+        for (const auto& r : *rows) {
+            if (!r.checked) continue;
+            if (!r.error.empty()) ++errors;
+            else if (r.result.found) ++found;
+            else ++missing;
+        }
+        FB2K_console_formatter() << "Deezer Rank: " << found << " matched, " << missing << " not found"
+                                 << (errors ? (PFC_string_formatter() << ", " << errors << " errors").c_str() : "")
+                                 << (aborted ? " (cancelled)" : "");
+        if (autoWriteTags()) writeTags(*rows, core_api::get_main_window());
+        showResults(rows);
+    };
+
+    threaded_process::g_run_modeless(cb,
+        threaded_process::flag_show_progress | threaded_process::flag_show_abort | threaded_process::flag_show_item | threaded_process::flag_show_delayed,
+        core_api::get_main_window(), "Deezer Rank: looking up tracks");
+}
+
+static void runManualAlbum(metadb_handle_list_cref items) {
+    if (items.get_count() == 0) return;
+    RowList rows = buildRows(items);
+    std::vector<size_t> all;
+    for (size_t i = 0; i < rows->size(); ++i) all.push_back(i);
+    if (manualMatchAlbum(core_api::get_main_window(), *rows, all)) {
+        if (autoWriteTags()) writeTags(*rows, core_api::get_main_window());
+        showResults(rows);
+    }
+}
+
+static void runManualTrack(metadb_handle_list_cref items) {
+    if (items.get_count() != 1) return;
+    RowList rows = buildRows(items);
+    if (manualMatchTrack(core_api::get_main_window(), *rows, 0)) {
+        if (autoWriteTags()) writeTags(*rows, core_api::get_main_window());
+        showResults(rows);
+    }
+}
+
+// ---------------------------------------------------------------- context menu
+
+static const GUID guid_menu_group = { 0xa9adf3cf, 0x4a14, 0x46ae, { 0x93, 0x35, 0x20, 0xd9, 0xf9, 0x62, 0x29, 0xcb } };
+static const GUID guid_cmd_get = { 0xc2fe62ea, 0x67d3, 0x4bb2, { 0xae, 0xbc, 0xc6, 0x8d, 0xf2, 0x14, 0x04, 0x33 } };
+static const GUID guid_cmd_album = { 0xf1c0c63c, 0x3b1b, 0x4324, { 0xb5, 0xd2, 0xa5, 0xe4, 0xaf, 0x45, 0x9d, 0x05 } };
+static const GUID guid_cmd_track = { 0x221f042e, 0x843a, 0x465a, { 0x8a, 0x2f, 0x17, 0xd0, 0x4c, 0x22, 0x8c, 0xf3 } };
+static const GUID guid_cmd_remove = { 0xd9c59914, 0x7b1f, 0x4396, { 0xa8, 0x05, 0xeb, 0x79, 0x42, 0x81, 0x55, 0x7f } };
+
+static contextmenu_group_popup_factory g_menuGroup(guid_menu_group, contextmenu_groups::root, "Deezer Rank", 0);
+
+class DeezerMenu : public contextmenu_item_simple {
+public:
+    enum { cmdGet, cmdAlbum, cmdTrack, cmdRemove, cmdCount };
+
+    GUID get_parent() override { return guid_menu_group; }
+    unsigned get_num_items() override { return cmdCount; }
+
+    void get_item_name(unsigned i, pfc::string_base& out) override {
+        switch (i) {
+        case cmdGet: out = "Get Deezer rank"; break;
+        case cmdAlbum: out = "Match album manually..."; break;
+        case cmdTrack: out = "Match track manually..."; break;
+        case cmdRemove: out = "Remove Deezer rank tags"; break;
+        }
+    }
+
+    bool context_get_display(unsigned i, metadb_handle_list_cref data, pfc::string_base& out, unsigned& flags, const GUID& caller) override {
+        if (i == cmdTrack && data.get_count() != 1) return false;
+        return contextmenu_item_simple::context_get_display(i, data, out, flags, caller);
+    }
+
+    void context_command(unsigned i, metadb_handle_list_cref data, const GUID&) override {
+        switch (i) {
+        case cmdGet: runLookup(data); break;
+        case cmdAlbum: runManualAlbum(data); break;
+        case cmdTrack: runManualTrack(data); break;
+        case cmdRemove: removeTags(data, core_api::get_main_window()); break;
+        }
+    }
+
+    GUID get_item_guid(unsigned i) override {
+        switch (i) {
+        case cmdGet: return guid_cmd_get;
+        case cmdAlbum: return guid_cmd_album;
+        case cmdTrack: return guid_cmd_track;
+        default: return guid_cmd_remove;
+        }
+    }
+
+    bool get_item_description(unsigned i, pfc::string_base& out) override {
+        switch (i) {
+        case cmdGet: out = "Looks up the Deezer rank of the selected tracks and writes it to a tag."; return true;
+        case cmdAlbum: out = "Pick the Deezer album for the selected tracks yourself."; return true;
+        case cmdTrack: out = "Pick the Deezer track for the selected track yourself."; return true;
+        case cmdRemove: out = "Removes the Deezer rank and Deezer track ID tags."; return true;
+        }
+        return false;
+    }
+};
+
+static contextmenu_item_factory_t<DeezerMenu> g_menu;
+
+} // namespace dzr

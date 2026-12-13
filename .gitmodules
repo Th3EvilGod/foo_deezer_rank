@@ -1,0 +1,6 @@
+[submodule "external/foobar2000"]
+	path = external/foobar2000
+	url = https://github.com/reupen/foobar2000-sdk
+[submodule "external/pfc"]
+	path = external/pfc
+	url = https://github.com/reupen/pfc
