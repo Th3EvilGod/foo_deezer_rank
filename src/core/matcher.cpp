@@ -262,7 +262,7 @@ std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::stri
 }
 
 std::string Matcher::mbRequest(const std::string& url) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
         m_abort();
         for (;;) {
             std::chrono::milliseconds wait{0};
@@ -281,7 +281,7 @@ std::string Matcher::mbRequest(const std::string& url) {
         std::string body = m_get(url);
         json j = json::parse(body, nullptr, false);
         if (j.is_discarded() || (j.is_object() && j.contains("error"))) {
-            m_sleep(1500 * (attempt + 1));  // 503 when over the rate limit
+            m_sleep(2000 * (attempt + 1));  // "server is busy" or over the rate limit
             continue;
         }
         return body;
