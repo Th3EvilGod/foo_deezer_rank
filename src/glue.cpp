@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "common.h"
+#include "version.h"
 
 #include <cstdlib>
 
@@ -84,6 +85,8 @@ RowList buildRows(metadb_handle_list_cref items) {
 std::string httpGet(const std::string& url, abort_callback& abort) {
     auto req = http_client::get()->create_request("GET");
     req->add_header("Accept", "application/json");
+    if (url.find("musicbrainz.org") != std::string::npos)  // MusicBrainz asks clients to identify themselves
+        req->add_header("User-Agent", "foo_deezer_rank/" DZR_VERSION " ( https://github.com/Th3EvilGod/foo_deezer_rank )");
     file::ptr f = req->run_ex(url.c_str(), abort);
     std::string body;
     char buf[8192];

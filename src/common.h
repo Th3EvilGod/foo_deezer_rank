@@ -23,6 +23,7 @@ pfc::string8 idFieldName();
 bool writeIdTag();
 bool autoWriteTags();
 bool useSavedIds();
+bool useMusicBrainz();
 
 // Builds rows from a selection, reading tags and grouping by album + folder.
 RowList buildRows(metadb_handle_list_cref items);

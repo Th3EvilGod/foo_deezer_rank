@@ -7,8 +7,9 @@ DECLARE_COMPONENT_VERSION(
     DZR_VERSION,
     "Looks up how popular tracks are on Deezer and writes the Deezer rank (0 to 1,000,000, higher is more popular) into a tag.\n\n"
     "Right-click tracks > Deezer Rank > Get Deezer rank.\n"
-    "Matches by saved Deezer track ID, then ISRC, then artist/title/album search.\n\n"
-    "Data from the public Deezer API (api.deezer.com). Not affiliated with Deezer.\n"
+    "Matches by saved Deezer track ID, then ISRC, then artist/title/album search,\n"
+    "then MusicBrainz ISRCs for tracks Deezer's search hides in your country.\n\n"
+    "Data from the public Deezer API (api.deezer.com) and MusicBrainz. Not affiliated with Deezer.\n"
     "Uses nlohmann/json (MIT).");
 
 VALIDATE_COMPONENT_FILENAME("foo_deezer_rank.dll");
@@ -22,6 +23,7 @@ static const GUID guid_adv_rank = { 0x78e1c477, 0x8e0f, 0x483d, { 0x81, 0x5d, 0x
 static const GUID guid_adv_id = { 0xd10cf0d3, 0xeccc, 0x4471, { 0x94, 0xab, 0xb5, 0x73, 0x92, 0x1b, 0xb5, 0x0f } };
 static const GUID guid_adv_writeid = { 0xaceb598e, 0xa555, 0x45f2, { 0x8f, 0x7d, 0x13, 0x10, 0xee, 0xdf, 0x50, 0xb9 } };
 static const GUID guid_adv_autowrite = { 0xf89d9874, 0x68bd, 0x49f3, { 0xb1, 0x93, 0xc5, 0xc7, 0xc7, 0xbd, 0x06, 0x67 } };
+static const GUID guid_adv_mb = { 0x48859a4a, 0xe432, 0x48b1, { 0x93, 0xdf, 0x2e, 0xea, 0x91, 0xeb, 0x4a, 0x2d } };
 static const GUID guid_adv_saved = { 0x6346f32a, 0x33db, 0x41c5, { 0xa8, 0xbd, 0xf8, 0xdb, 0x2b, 0x5d, 0x18, 0x67 } };
 
 static advconfig_branch_factory g_advBranch("Deezer Rank", guid_adv_branch, advconfig_branch::guid_branch_tools, 0);
@@ -29,6 +31,7 @@ static advconfig_string_factory g_advRank("Rank tag name", "foo_deezer_rank.rank
 static advconfig_string_factory g_advId("Deezer track ID tag name", "foo_deezer_rank.idField", guid_adv_id, guid_adv_branch, 1, "DEEZER TRACK ID");
 static advconfig_checkbox_factory g_advWriteId("Also write the Deezer track ID tag (makes refreshes exact)", "foo_deezer_rank.writeId", guid_adv_writeid, guid_adv_branch, 2, true);
 static advconfig_checkbox_factory g_advAutoWrite("Write tags automatically after a lookup", "foo_deezer_rank.autoWrite", guid_adv_autowrite, guid_adv_branch, 3, true);
+static advconfig_checkbox_factory g_advMb("Ask MusicBrainz for the ISRC when Deezer search finds nothing", "foo_deezer_rank.useMusicBrainz", guid_adv_mb, guid_adv_branch, 5, true);
 static advconfig_checkbox_factory g_advSaved("Use the saved Deezer track ID instead of searching again", "foo_deezer_rank.useSavedId", guid_adv_saved, guid_adv_branch, 4, true);
 
 static pfc::string8 fieldOr(advconfig_string_factory& f, const char* fallback) {
@@ -44,6 +47,7 @@ pfc::string8 idFieldName() { return fieldOr(g_advId, "DEEZER TRACK ID"); }
 bool writeIdTag() { return g_advWriteId.get(); }
 bool autoWriteTags() { return g_advAutoWrite.get(); }
 bool useSavedIds() { return g_advSaved.get(); }
+bool useMusicBrainz() { return g_advMb.get(); }
 
 // ---------------------------------------------------------------- lookup
 
@@ -51,6 +55,7 @@ static void runLookup(metadb_handle_list_cref items) {
     if (items.get_count() == 0) return;
     RowList rows = buildRows(items);
     const bool savedIds = useSavedIds();
+    const bool musicBrainz = useMusicBrainz();
 
     // group index -> row indices
     auto groups = std::make_shared<std::vector<std::vector<size_t>>>();
@@ -61,9 +66,10 @@ static void runLookup(metadb_handle_list_cref items) {
     }
 
     auto cb = threaded_process_callback_lambda::create();
-    cb->m_run = [rows, groups, savedIds](threaded_process_status& status, abort_callback& abort) {
+    cb->m_run = [rows, groups, savedIds, musicBrainz](threaded_process_status& status, abort_callback& abort) {
         Matcher matcher = makeMatcher(abort);
         matcher.useSavedIds = savedIds;
+        matcher.useMusicBrainz = musicBrainz;
         size_t done = 0;
         const size_t total = rows->size();
         for (const auto& g : *groups) {

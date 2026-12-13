@@ -48,10 +48,15 @@ For each track, in this order:
 2. `ISRC` tag, if present (exact).
 3. Search by artist + title, then title + album, scored on title, artist, album and length.
 4. Tracks from the same album in the same folder are lined up against the Deezer album most of them matched, which also catches tracks the search missed.
+5. Still nothing: look the recording up on MusicBrainz and try its ISRCs on Deezer.
+
+Live, remix, instrumental, acoustic and similar versions are scored down unless your tag says the same, so the studio version wins.
+
+**Region note:** Deezer's API answers based on the country you connect from. Tracks that aren't licensed there are hidden from search, and an ISRC lookup returns the version that is licensed there (often a compilation with a lower rank). Step 5 recovers most hidden tracks, but their rank can be lower than the "main" release's rank elsewhere.
 
 ## Settings
 
-Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the ID tag, whether to write tags automatically, and whether to reuse saved IDs.
+Preferences > Advanced > Tools > Deezer Rank: tag names, whether to write the ID tag, whether to write tags automatically, whether to reuse saved IDs, and whether to use the MusicBrainz fallback.
 
 ## Build
 
@@ -63,4 +68,4 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-Uses the foobar2000 SDK (via reupen's mirrors as submodules) and nlohmann/json (MIT). Data comes from the public Deezer API. Not affiliated with Deezer.
+Uses the foobar2000 SDK (via reupen's mirrors as submodules) and nlohmann/json (MIT). Data comes from the public Deezer API and MusicBrainz. Not affiliated with Deezer.

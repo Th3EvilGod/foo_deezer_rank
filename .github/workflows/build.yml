@@ -34,6 +34,18 @@ jobs:
           }
           exit $code
 
+      - name: Check DLL exports and dependencies
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          $exports = & $dumpbin.FullName /exports build/Release/foo_deezer_rank.dll | Out-String
+          $deps = & $dumpbin.FullName /dependents build/Release/foo_deezer_rank.dll | Out-String
+          Write-Output $deps
+          if ($exports -notmatch 'foobar2000_get_interface') { Write-Output "::error::foobar2000_get_interface export missing"; exit 1 }
+          if ($deps -match 'MSVCP|VCRUNTIME') { Write-Output "::error::DLL depends on the MSVC runtime (should be static)"; exit 1 }
+          Write-Output "::notice title=DLL check::exports OK; dependents: $((($deps -split "`n") | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim() }) -join ', ')"
+
       - name: Package
         shell: pwsh
         run: |
