@@ -11,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 using json = nlohmann::json;
@@ -86,6 +87,14 @@ DeezerAlbum parseAlbum(const json& j) {
     return a;
 }
 
+// "Rudimental feat. Foxes" -> "Rudimental", "Misho & Ofelya" -> "Misho"
+std::string primaryArtist(const std::string& artist) {
+    static const std::regex sep(R"(\s+(feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s*[&,;]\s*)", std::regex::icase);
+    std::smatch m;
+    if (std::regex_search(artist, m, sep) && m.position(0) > 0) return artist.substr(0, static_cast<size_t>(m.position(0)));
+    return artist;
+}
+
 std::string noQuotes(std::string s) {
     s.erase(std::remove(s.begin(), s.end(), '"'), s.end());
     return s;
@@ -95,6 +104,30 @@ struct Scored {
     double total = 0;
     bool ok = false;
 };
+
+// Words that mark a different recording of the same song.
+const char* const kVersionWords[] = {"instrumental", "karaoke", "acapella", "cappella", "live", "session", "sessions", "remix", "rmx",
+                                     "acoustic", "cover", "demo", "sped", "slowed", "nightcore", "reverb", "orchestral", "unplugged",
+                                     "rehearsal", "radio", "extended", "dub", "bootleg", "mashup", "8d"};
+
+std::set<std::string> versionWords(const std::string& title) {
+    std::set<std::string> out;
+    const std::string c = " " + clean(title) + " ";
+    for (const char* w : kVersionWords)
+        if (c.find(std::string(" ") + w + " ") != std::string::npos) out.insert(w);
+    return out;
+}
+
+// Penalty when the candidate is a different version (live, remix, instrumental...) than the local track.
+double versionPenalty(const std::string& local, const std::string& candidate) {
+    const auto a = versionWords(local), b = versionWords(candidate);
+    double p = 0;
+    for (const auto& w : b)
+        if (!a.count(w)) p += 0.08;
+    for (const auto& w : a)
+        if (!b.count(w)) p += 0.05;
+    return std::min(p, 0.2);
+}
 
 Scored scoreCandidate(const LocalTrack& t, const DeezerTrack& c, const std::string& albumTitle) {
     const double ts = std::max(titleSim(t.title, c.title), c.titleShort.empty() ? 0.0 : titleSim(t.title, c.titleShort));
@@ -106,7 +139,7 @@ Scored scoreCandidate(const LocalTrack& t, const DeezerTrack& c, const std::stri
         ds = d <= 3 ? 1.0 : std::max(0.0, 1.0 - (d - 3) / 30.0);
     }
     Scored s;
-    s.total = 0.5 * ts + 0.25 * ars + 0.15 * als + 0.10 * ds;
+    s.total = 0.5 * ts + 0.25 * ars + 0.15 * als + 0.10 * ds - versionPenalty(t.title, c.title);
     s.ok = ts >= 0.85 && (ars >= 0.6 || als >= 0.8) && ds > 0.2 && s.total >= 0.72;
     return s;
 }
@@ -118,7 +151,7 @@ Matcher::Matcher(HttpGet get, AbortCheck abort, SleepFn sleep)
 
 std::string Matcher::request(const std::string& pathAndQuery) {
     const std::string url = std::string(kApi) + pathAndQuery;
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
         m_abort();
         for (;;) {
             std::chrono::milliseconds wait{0};
@@ -136,17 +169,20 @@ std::string Matcher::request(const std::string& pathAndQuery) {
             m_abort();
         }
         std::string body = m_get(url);
-        // Quota errors come back as {"error":{"code":4,...}}; wait and retry.
-        if (body.find("\"error\"") != std::string::npos) {
-            json j = json::parse(body, nullptr, false);
-            if (!j.is_discarded() && j.contains("error") && j["error"].is_object() && num(j["error"], "code") == 4) {
-                m_sleep(2500);
-                continue;
-            }
+        // Retry when Deezer is throttling (error code 4), busy (700) or returns something that isn't JSON.
+        json j = json::parse(body, nullptr, false);
+        bool retry = j.is_discarded();
+        if (!retry && j.is_object() && j.contains("error") && j["error"].is_object()) {
+            const auto code = num(j["error"], "code");
+            retry = code == 4 || code == 700;
+        }
+        if (retry) {
+            m_sleep(1500 * (attempt + 1));
+            continue;
         }
         return body;
     }
-    throw std::runtime_error("Deezer quota limit kept being exceeded");
+    throw std::runtime_error("Deezer kept refusing requests (rate limit or service busy). Try again in a minute.");
 }
 
 std::vector<DeezerAlbum> Matcher::searchAlbums(const std::string& query, int limit) {
@@ -221,18 +257,24 @@ std::vector<DeezerTrack> Matcher::getAlbumTracks(std::int64_t albumId, std::stri
 }
 
 std::optional<MatchResult> Matcher::searchOne(const LocalTrack& t) {
-    const std::string artist = noQuotes(t.artist.empty() ? t.albumArtist : t.artist);
+    const std::string fullArtist = noQuotes(t.artist.empty() ? t.albumArtist : t.artist);
+    const std::string mainArtist = noQuotes(primaryArtist(fullArtist));
     const std::string title = noQuotes(t.title);
     const std::string titleCore = core(t.title);
     if (title.empty()) return std::nullopt;
 
+    // Most specific first; the loop stops as soon as a strong match turns up.
     std::vector<std::string> queries;
-    if (!artist.empty()) {
-        queries.push_back("artist:\"" + artist + "\" track:\"" + title + "\"");
-        if (!titleCore.empty() && titleCore != clean(t.title)) queries.push_back("artist:\"" + artist + "\" track:\"" + titleCore + "\"");
+    std::vector<std::string> artists;
+    if (!fullArtist.empty()) artists.push_back(fullArtist);
+    if (!mainArtist.empty() && mainArtist != fullArtist) artists.push_back(mainArtist);
+    for (const auto& a : artists) {
+        queries.push_back("artist:\"" + a + "\" track:\"" + title + "\"");
+        if (!titleCore.empty() && titleCore != clean(t.title)) queries.push_back("artist:\"" + a + "\" track:\"" + titleCore + "\"");
     }
     if (!t.album.empty()) queries.push_back("track:\"" + titleCore + "\" album:\"" + core(t.album) + "\"");
-    queries.push_back((artist.empty() ? std::string() : artist + " ") + (titleCore.empty() ? title : titleCore));
+    for (const auto& a : artists) queries.push_back(a + " " + (titleCore.empty() ? title : titleCore));
+    if (artists.empty()) queries.push_back(titleCore.empty() ? title : titleCore);
 
     std::optional<MatchResult> best;
     for (const auto& q : queries) {

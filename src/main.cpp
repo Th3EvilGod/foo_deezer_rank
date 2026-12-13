@@ -32,7 +32,9 @@ static advconfig_checkbox_factory g_advAutoWrite("Write tags automatically after
 static advconfig_checkbox_factory g_advSaved("Use the saved Deezer track ID instead of searching again", "foo_deezer_rank.useSavedId", guid_adv_saved, guid_adv_branch, 4, true);
 
 static pfc::string8 fieldOr(advconfig_string_factory& f, const char* fallback) {
-    pfc::string8 v = pfc::string_trim_spacing(f.get());
+    pfc::string8 raw;
+    f.get(raw);
+    pfc::string8 v = pfc::string_trim_spacing(raw);
     if (v.is_empty()) v = fallback;
     return v;
 }
