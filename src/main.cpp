@@ -2,8 +2,6 @@
 #include "common.h"
 #include "version.h"
 
-#include <algorithm>
-
 DECLARE_COMPONENT_VERSION(
     "Deezer Rank",
     DZR_VERSION,
@@ -115,7 +113,7 @@ static void runLookup(metadb_handle_list_cref items) {
                 if (groupSize > 1) line << groupName << "  >  " << title.c_str();
                 else line << groupName;
                 status.set_item(line);
-                status.set_progress(groupStart + std::min(index, groupSize), total);
+                status.set_progress(groupStart + (index < groupSize ? index : groupSize), total);
             };
 
             std::vector<LocalTrack> locals;

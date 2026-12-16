@@ -74,10 +74,16 @@ jobs:
         run: |
           $v = (Select-String -Path src/version.h -Pattern 'define DZR_VERSION "([^"]+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
+          # A published version is never overwritten: bump src/version.h to release changes.
+          gh release view "v$v" --repo "$env:GITHUB_REPOSITORY" *> $null
+          $exists = if ($LASTEXITCODE -eq 0) { 'true' } else { 'false' }
+          "exists=$exists" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+        env:
+          GH_TOKEN: ${{ github.token }}
 
-      # Every push to main publishes (or refreshes) the release for the version in src/version.h.
       - name: Publish release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.version.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
