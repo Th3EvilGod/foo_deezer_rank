@@ -43,17 +43,18 @@ Preferences > Display > Columns UI > Playlist view > Columns > New:
 
 ## How matching works
 
-For each track, in this order:
+For each album (tracks with the same album tag in the same folder) or loose track:
 
-1. Saved `DEEZER TRACK ID` tag (refresh only).
-2. `ISRC` tag, if present (exact).
-3. Search by artist + title, then title + album, scored on title, artist, album and length.
-4. Tracks from the same album in the same folder are lined up against the Deezer album most of them matched, which also catches tracks the search missed.
-5. Still nothing: look the recording up on MusicBrainz and try its ISRCs on Deezer.
+1. Saved `DEEZER TRACK ID` tag (refresh only), then the `ISRC` tag if present. Both are exact.
+2. Albums: find the album in the artist's own Deezer album list and match the tracks against its tracklist. Deezer doesn't filter artist album lists by country, so this finds the original release even when search hides it.
+3. Search each remaining track by artist + title, then title + album, scored on title, artist, album and length.
+4. A loose track that search missed: look through the artist's albums and singles.
+5. Line the tracks of an album up with the Deezer album whose title matches the album tag (or the one most of them matched).
+6. Still nothing: look the recording up on MusicBrainz and try its ISRCs on Deezer. Slow (MusicBrainz allows one request a second), so it only runs for tracks nothing else found.
 
 Live, remix, instrumental, acoustic and similar versions are scored down unless your tag says the same, so the studio version wins.
 
-**Region note:** Deezer's API answers based on the country you connect from. Tracks that aren't licensed there are hidden from search, and an ISRC lookup returns the version that is licensed there (often a compilation with a lower rank). Step 5 recovers most hidden tracks, but their rank can be lower than the "main" release's rank elsewhere.
+**Region note:** Deezer's API answers based on the country you connect from. Tracks that aren't licensed there are hidden from search, and an ISRC lookup returns the version that is licensed there (often a compilation with a lower rank). Step 2 gets around this for albums (it finds the original release through the artist's album list), and step 6 recovers most other hidden tracks, though those can come back as a lower-ranked compilation version.
 
 To use the US catalog instead, deploy the small Cloudflare Worker in [`relay/`](relay/) and paste its URL into Preferences > Advanced > Tools > Deezer Rank > Deezer relay URL. The results window title shows which Deezer region answered.
 

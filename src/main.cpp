@@ -2,6 +2,8 @@
 #include "common.h"
 #include "version.h"
 
+#include <algorithm>
+
 DECLARE_COMPONENT_VERSION(
     "Deezer Rank",
     DZR_VERSION,
@@ -104,6 +106,17 @@ static void runLookup(metadb_handle_list_cref items) {
             else item << first.local.artist.c_str() << " - " << first.local.title.c_str();
             status.set_item(item);
             status.set_progress(done, total);
+
+            // Show which track is being looked up and move the bar per track, not per album.
+            const pfc::string8 groupName = item;
+            const size_t groupStart = done, groupSize = g.size();
+            matcher.onProgress = [&status, groupName, groupStart, groupSize, total](size_t index, const std::string& title) {
+                pfc::string8 line;
+                if (groupSize > 1) line << groupName << "  >  " << title.c_str();
+                else line << groupName;
+                status.set_item(line);
+                status.set_progress(groupStart + std::min(index, groupSize), total);
+            };
 
             std::vector<LocalTrack> locals;
             for (size_t i : g) locals.push_back((*rows)[i].local);
