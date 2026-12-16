@@ -77,6 +77,9 @@ public:
     // Country Deezer thinks the requests come from (two-letter code), or "" if unknown.
     std::string region();
 
+    // Called as each track of a group is looked at (index into the group, title).
+    std::function<void(size_t, const std::string&)> onProgress;
+
     // Matches all tracks of one album (or a single track). Results are in input order.
     std::vector<MatchResult> matchGroup(const std::vector<LocalTrack>& tracks);
 
@@ -104,11 +107,21 @@ private:
     std::optional<MatchResult> searchOne(const LocalTrack& t);
     std::optional<std::int64_t> findAlbum(const std::vector<LocalTrack>& tracks);
     std::optional<MatchResult> viaMusicBrainz(const LocalTrack& t);
+    // Finds the album through the artist's own album list. Deezer's search hides tracks that
+    // aren't licensed in your country, but artist album lists and album track lists don't.
+    std::optional<std::int64_t> findAlbumViaArtist(const std::vector<LocalTrack>& tracks, const std::string& albumTitle);
+    std::vector<std::int64_t> searchArtists(const std::string& name);
+    std::vector<DeezerAlbum> artistAlbums(std::int64_t artistId);
+    // Maps still-unmatched tracks (or ones matched to another album) onto an album's tracklist.
+    size_t mapOnto(const std::vector<LocalTrack>& tracks, std::vector<MatchResult>& res, std::int64_t albumId, MatchMethod method);
+    void consolidate(const std::vector<LocalTrack>& tracks, std::vector<MatchResult>& res, bool allowAlbumSearch);
     std::string mbRequest(const std::string& url);
     std::vector<DeezerTrack> fetchTrackList(std::int64_t albumId);  // /album/{id}/tracks, cached
 
     std::map<std::int64_t, std::vector<DeezerTrack>> m_trackLists;
     std::map<std::int64_t, std::int64_t> m_albumRanks;
+    std::map<std::string, std::vector<std::int64_t>> m_artistSearch;
+    std::map<std::int64_t, std::vector<DeezerAlbum>> m_artistAlbums;
     HttpGet m_get;
     AbortCheck m_abort;
     SleepFn m_sleep;

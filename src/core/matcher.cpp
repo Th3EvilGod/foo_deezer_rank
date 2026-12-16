@@ -298,7 +298,7 @@ void Matcher::fillAlbumRanks(std::vector<MatchResult>& results) {
 }
 
 std::string Matcher::mbRequest(const std::string& url) {
-    for (int attempt = 0; attempt < 5; ++attempt) {
+    for (int attempt = 0; attempt < 3; ++attempt) {
         m_abort();
         for (;;) {
             std::chrono::milliseconds wait{0};
@@ -317,7 +317,7 @@ std::string Matcher::mbRequest(const std::string& url) {
         std::string body = m_get(url);
         json j = json::parse(body, nullptr, false);
         if (j.is_discarded() || (j.is_object() && j.contains("error"))) {
-            m_sleep(2000 * (attempt + 1));  // "server is busy" or over the rate limit
+            m_sleep(1500 * (attempt + 1));  // "server is busy" or over the rate limit
             continue;
         }
         return body;
@@ -437,69 +437,200 @@ std::optional<std::int64_t> Matcher::findAlbum(const std::vector<LocalTrack>& tr
     return bestId;
 }
 
+std::vector<std::int64_t> Matcher::searchArtists(const std::string& name) {
+    const std::string key = clean(name);
+    auto cached = m_artistSearch.find(key);
+    if (cached != m_artistSearch.end()) return cached->second;
+    std::vector<std::int64_t> ids;
+    json j = json::parse(request("/search/artist?q=" + urlEncode(name) + "&limit=10"), nullptr, false);
+    if (!j.is_discarded() && j.contains("data") && j["data"].is_array()) {
+        for (const auto& a : j["data"]) {
+            if (ids.size() >= 3) break;
+            if (artistSim({name}, str(a, "name")) >= 0.9) ids.push_back(num(a, "id"));
+        }
+    }
+    m_artistSearch[key] = ids;
+    return ids;
+}
+
+std::vector<DeezerAlbum> Matcher::artistAlbums(std::int64_t artistId) {
+    auto cached = m_artistAlbums.find(artistId);
+    if (cached != m_artistAlbums.end()) return cached->second;
+    std::vector<DeezerAlbum> out;
+    std::string next = "/artist/" + std::to_string(artistId) + "/albums?limit=100";
+    int pages = 0;
+    while (!next.empty() && pages++ < 5) {
+        json j = json::parse(request(next), nullptr, false);
+        next.clear();
+        if (j.is_discarded() || !j.contains("data") || !j["data"].is_array()) break;
+        for (const auto& a : j["data"]) out.push_back(parseAlbum(a));
+        const std::string nextUrl = str(j, "next");
+        const auto pos = nextUrl.find("api.deezer.com");
+        if (pos != std::string::npos) next = nextUrl.substr(pos + std::string("api.deezer.com").size());
+    }
+    m_artistAlbums[artistId] = out;
+    return out;
+}
+
+std::optional<std::int64_t> Matcher::findAlbumViaArtist(const std::vector<LocalTrack>& tracks, const std::string& albumTitle) {
+    if (albumTitle.empty() || tracks.empty()) return std::nullopt;
+
+    // Artist names to try: album artist, the most common track artist, and its main name.
+    std::vector<std::string> names;
+    auto addName = [&](const std::string& n) {
+        if (n.empty()) return;
+        const std::string c = clean(n);
+        if (c == "various artists" || c == "various" || c == "va") return;
+        for (const auto& e : names)
+            if (clean(e) == c) return;
+        names.push_back(n);
+    };
+    addName(tracks.front().albumArtist);
+    std::map<std::string, int> artistCount;
+    for (const auto& t : tracks)
+        if (!t.artist.empty()) artistCount[t.artist]++;
+    std::string common;
+    int top = 0;
+    for (const auto& kv : artistCount)
+        if (kv.second > top) { top = kv.second; common = kv.first; }
+    addName(common);
+    addName(primaryArtist(common));
+    addName(primaryArtist(tracks.front().albumArtist));
+
+    std::vector<std::int64_t> artists;
+    for (const auto& n : names) {
+        for (auto id : searchArtists(n))
+            if (std::find(artists.begin(), artists.end(), id) == artists.end() && artists.size() < 4) artists.push_back(id);
+    }
+
+    double best = 0;
+    std::int64_t bestId = 0;
+    for (auto artistId : artists) {
+        for (const auto& a : artistAlbums(artistId)) {
+            double s = albumSim(albumTitle, a.title);
+            if (s < 0.8) continue;
+            if (clean(albumTitle) == clean(a.title)) s += 0.05;
+            if (tracks.size() >= 3 && a.recordType == "album") s += 0.03;
+            s -= versionPenalty(albumTitle, a.title);
+            if (s > best) { best = s; bestId = a.id; }
+        }
+    }
+    if (bestId == 0) return std::nullopt;
+    return bestId;
+}
+
+size_t Matcher::mapOnto(const std::vector<LocalTrack>& tracks, std::vector<MatchResult>& res, std::int64_t albumId, MatchMethod method) {
+    std::string albumTitle;
+    const auto albumTracks = getAlbumTracks(albumId, &albumTitle);
+    size_t mapped = 0;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        m_abort();
+        if (res[i].method == MatchMethod::SavedId || res[i].method == MatchMethod::Isrc) continue;
+        if (res[i].found && res[i].track.albumId == albumId) continue;
+        std::optional<MatchResult> best;
+        for (const auto& c : albumTracks) {
+            Scored s = scoreCandidate(tracks[i], c, albumTitle);
+            if (!s.ok) continue;
+            if (tracks[i].trackNumber && tracks[i].trackNumber == c.position) s.total += 0.05;
+            if (!best || s.total > best->score) best = MatchResult{true, c, s.total, method};
+        }
+        if (best) {
+            res[i] = *best;
+            ++mapped;
+        }
+    }
+    return mapped;
+}
+
+void Matcher::consolidate(const std::vector<LocalTrack>& tracks, std::vector<MatchResult>& res, bool allowAlbumSearch) {
+    if (tracks.size() < 2 || tracks.front().album.empty()) return;
+    std::map<std::int64_t, int> counts;
+    for (const auto& r : res)
+        if (r.found && r.track.albumId) counts[r.track.albumId]++;
+    std::int64_t albumId = 0;
+    int top = 0;
+    for (const auto& kv : counts)
+        if (kv.second > top) { top = kv.second; albumId = kv.first; }
+    const double need = std::max(2.0, 0.4 * static_cast<double>(tracks.size()));
+    if (top < need) {
+        albumId = 0;
+        if (allowAlbumSearch && tracks.size() >= 3)
+            if (auto a = findAlbum(tracks)) albumId = *a;
+    }
+    if (albumId) mapOnto(tracks, res, albumId, MatchMethod::Album);
+}
+
 std::vector<MatchResult> Matcher::matchGroup(const std::vector<LocalTrack>& tracks) {
     std::vector<MatchResult> res(tracks.size());
+    auto progress = [&](size_t i) {
+        if (onProgress) onProgress(i, tracks[i].title);
+    };
+    auto unresolved = [&]() {
+        size_t n = 0;
+        for (const auto& r : res) n += r.found ? 0 : 1;
+        return n;
+    };
+
+    // 1. Exact: saved Deezer ID, then ISRC.
     for (size_t i = 0; i < tracks.size(); ++i) {
         m_abort();
         const LocalTrack& t = tracks[i];
         if (useSavedIds && t.savedId > 0) {
+            progress(i);
             if (auto dt = getTrack(t.savedId)) {
                 res[i] = MatchResult{true, *dt, 1.0, MatchMethod::SavedId};
                 continue;
             }
         }
         if (!t.isrc.empty()) {
+            progress(i);
             if (auto dt = getTrackByIsrc(t.isrc)) {
-                if (t.title.empty() || titleSim(t.title, dt->title) >= 0.5) {
-                    res[i] = MatchResult{true, *dt, 1.0, MatchMethod::Isrc};
-                    continue;
-                }
+                if (t.title.empty() || titleSim(t.title, dt->title) >= 0.5) res[i] = MatchResult{true, *dt, 1.0, MatchMethod::Isrc};
             }
         }
-        if (auto r = searchOne(t)) res[i] = *r;
     }
 
-    // Album pass: line every track up with the album most of them matched to,
-    // and catch tracks the search missed.
-    if (tracks.size() >= 2 && !tracks.front().album.empty()) {
-        std::map<std::int64_t, int> counts;
-        for (const auto& r : res)
-            if (r.found && r.track.albumId) counts[r.track.albumId]++;
-        std::int64_t albumId = 0;
-        int top = 0;
-        for (const auto& kv : counts)
-            if (kv.second > top) { top = kv.second; albumId = kv.first; }
-        const double need = std::max(2.0, 0.4 * static_cast<double>(tracks.size()));
-        if (top < need) {
-            albumId = 0;
-            if (tracks.size() >= 3)
-                if (auto a = findAlbum(tracks)) albumId = *a;
-        }
-        if (albumId) {
-            std::string albumTitle;
-            const auto albumTracks = getAlbumTracks(albumId, &albumTitle);
-            for (size_t i = 0; i < tracks.size(); ++i) {
-                m_abort();
-                if (res[i].method == MatchMethod::SavedId || res[i].method == MatchMethod::Isrc) continue;
-                if (res[i].found && res[i].track.albumId == albumId) continue;
-                std::optional<MatchResult> best;
-                for (const auto& c : albumTracks) {
-                    Scored s = scoreCandidate(tracks[i], c, albumTitle);
-                    if (!s.ok) continue;
-                    if (tracks[i].trackNumber && tracks[i].trackNumber == c.position) s.total += 0.05;
-                    if (!best || s.total > best->score) best = MatchResult{true, c, s.total, MatchMethod::Album};
-                }
-                if (best) res[i] = *best;
-            }
+    // 2. Albums: find the album in the artist's catalog and match the tracks against it.
+    //    This also sees albums Deezer's search hides in your country, and it gives the main release.
+    const bool albumGroup = tracks.size() >= 2 && !tracks.front().album.empty();
+    if (albumGroup && unresolved() > 0) {
+        progress(0);
+        if (auto a = findAlbumViaArtist(tracks, tracks.front().album)) mapOnto(tracks, res, *a, MatchMethod::Album);
+    }
+
+    // 3. Search each remaining track.
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        if (res[i].found) continue;
+        m_abort();
+        progress(i);
+        if (auto r = searchOne(tracks[i])) res[i] = *r;
+    }
+
+    // 4. A loose track that search missed: look through the artist's albums and singles.
+    if (tracks.size() == 1 && !res[0].found) {
+        const LocalTrack& t = tracks[0];
+        for (const std::string& title : {t.album, t.title}) {
+            if (title.empty() || res[0].found) continue;
+            if (auto a = findAlbumViaArtist(tracks, title)) mapOnto(tracks, res, *a, MatchMethod::Album);
         }
     }
-    // Last resort for tracks Deezer's search hides: MusicBrainz -> ISRC -> Deezer.
-    if (useMusicBrainz) {
+
+    // 5. Line every track of an album up with the album most of them matched to.
+    consolidate(tracks, res, true);
+
+    // 6. Last resort for tracks Deezer's search hides: MusicBrainz -> ISRC -> Deezer.
+    if (useMusicBrainz && unresolved() > 0) {
+        bool added = false;
         for (size_t i = 0; i < tracks.size(); ++i) {
             if (res[i].found) continue;
             m_abort();
-            if (auto r = viaMusicBrainz(tracks[i])) res[i] = *r;
+            progress(i);
+            if (auto r = viaMusicBrainz(tracks[i])) {
+                res[i] = *r;
+                added = true;
+            }
         }
+        if (added) consolidate(tracks, res, false);
     }
     return res;
 }
