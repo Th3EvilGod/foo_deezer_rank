@@ -544,18 +544,37 @@ size_t Matcher::mapOnto(const std::vector<LocalTrack>& tracks, std::vector<Match
 
 void Matcher::consolidate(const std::vector<LocalTrack>& tracks, std::vector<MatchResult>& res, bool allowAlbumSearch) {
     if (tracks.size() < 2 || tracks.front().album.empty()) return;
+    const std::string& localAlbum = tracks.front().album;
     std::map<std::int64_t, int> counts;
-    for (const auto& r : res)
-        if (r.found && r.track.albumId) counts[r.track.albumId]++;
+    std::map<std::int64_t, std::string> titles;
+    for (const auto& r : res) {
+        if (!r.found || !r.track.albumId) continue;
+        counts[r.track.albumId]++;
+        titles[r.track.albumId] = r.track.albumTitle;
+    }
+    // Prefer an album whose title matches the local album tag, even if only one track found it.
     std::int64_t albumId = 0;
-    int top = 0;
-    for (const auto& kv : counts)
-        if (kv.second > top) { top = kv.second; albumId = kv.first; }
-    const double need = std::max(2.0, 0.4 * static_cast<double>(tracks.size()));
-    if (top < need) {
-        albumId = 0;
-        if (allowAlbumSearch && tracks.size() >= 3)
-            if (auto a = findAlbum(tracks)) albumId = *a;
+    double bestSim = 0;
+    int bestCount = 0;
+    for (const auto& kv : counts) {
+        const double s = albumSim(localAlbum, titles[kv.first]) - versionPenalty(localAlbum, titles[kv.first]);
+        if (s < 0.8) continue;
+        if (s > bestSim + 0.01 || (std::abs(s - bestSim) <= 0.01 && kv.second > bestCount)) {
+            bestSim = s;
+            bestCount = kv.second;
+            albumId = kv.first;
+        }
+    }
+    if (!albumId) {
+        int top = 0;
+        for (const auto& kv : counts)
+            if (kv.second > top) { top = kv.second; albumId = kv.first; }
+        const double need = std::max(2.0, 0.4 * static_cast<double>(tracks.size()));
+        if (top < need) {
+            albumId = 0;
+            if (allowAlbumSearch && tracks.size() >= 3)
+                if (auto a = findAlbum(tracks)) albumId = *a;
+        }
     }
     if (albumId) mapOnto(tracks, res, albumId, MatchMethod::Album);
 }
@@ -628,6 +647,8 @@ std::vector<MatchResult> Matcher::matchGroup(const std::vector<LocalTrack>& trac
             if (auto r = viaMusicBrainz(tracks[i])) {
                 res[i] = *r;
                 added = true;
+                // Found the album itself: match the rest of the tracks against it right away.
+                if (albumGroup && albumSim(tracks.front().album, r->track.albumTitle) >= 0.8) mapOnto(tracks, res, r->track.albumId, MatchMethod::Album);
             }
         }
         if (added) consolidate(tracks, res, false);
